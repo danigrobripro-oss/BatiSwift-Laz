@@ -148,6 +148,7 @@ PRO_SCOPE_TO_PERMISSIONS: dict[str, set[str]] = {
     "contacts:read": {"view"},
     "contacts:write": {"create", "edit"},
     "finance:read": {"view"},
+    "dashboard:read": {"view"},
 }
 
 # Modules Laz correspondants aux scopes Pro
@@ -168,6 +169,7 @@ PRO_SCOPE_TO_MODULE: dict[str, str] = {
     "contacts:read": "contacts",
     "contacts:write": "contacts",
     "finance:read": "finance",
+    "dashboard:read": "dashboard",
 }
 
 

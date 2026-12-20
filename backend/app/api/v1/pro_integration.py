@@ -36,6 +36,7 @@ AVAILABLE_READ_SCOPES = [
     "documents:read",
     "contacts:read",
     "finance:read",
+    "dashboard:read",
 ]
 
 # Scopes d'écriture (nécessitent validation utilisateur)
