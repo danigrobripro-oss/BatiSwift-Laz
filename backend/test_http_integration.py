@@ -1,9 +1,12 @@
 """Tests HTTP reels de l'integration Pro <-> Laz.
 
 Prerequis : Laz doit tourner sur http://127.0.0.1:8000 avec les donnees de test.
+Configurez JWT_SECRET_KEY et PRO_CLIENT_SECRET via les variables d'environnement
+(les memes valeurs que celles affichees par run_test_server.py).
 Lance: python test_http_integration.py
 """
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -11,8 +14,13 @@ import requests
 import jwt
 
 LAZ_URL = "http://127.0.0.1:8000"
-JWT_SECRET = "test-jwt-secret-key-32-chars-minimum!!"
-PRO_CLIENT_SECRET = "test-secret-32-chars-minimum-for-laz!!"
+JWT_SECRET = os.environ.get("JWT_SECRET_KEY", "")
+PRO_CLIENT_SECRET = os.environ.get("PRO_CLIENT_SECRET", "")
+
+if not JWT_SECRET or not PRO_CLIENT_SECRET:
+    print("Erreur: configurez JWT_SECRET_KEY et PRO_CLIENT_SECRET via les variables d'environnement.")
+    print("Consultez la sortie de run_test_server.py pour les valeurs a utiliser.")
+    sys.exit(1)
 
 
 def make_token(user_id: str, company_id: str, role: str = "owner") -> str:

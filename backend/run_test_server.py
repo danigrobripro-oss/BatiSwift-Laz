@@ -2,9 +2,15 @@
 
 Usage: python run_test_server.py
 Laz sera accessible sur http://localhost:8000
+
+Les secrets sont lus depuis les variables d'environnement. Si absents,
+il est généré des valeurs aléatoires qui sont AFFICHÉES à l'écran.
+Configurez les mêmes valeurs dans les clients de test via les variables
+PRO_CLIENT_SECRET et JWT_SECRET_KEY.
 """
 import os
 import sys
+import secrets
 
 # Configuration SQLite avant les imports
 TEST_DB = os.path.join(os.path.dirname(__file__), "test_laz.db")
@@ -13,8 +19,12 @@ if os.path.exists(TEST_DB):
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 os.environ["APP_ENV"] = "test"
-os.environ["PRO_CLIENT_SECRET"] = "test-secret-32-chars-minimum-for-laz!!"
-os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-32-chars-minimum!!"
+
+# Secrets : lus depuis l'environnement ou générés dynamiquement (jamais en dur)
+_pro_secret = os.environ.get("PRO_CLIENT_SECRET") or secrets.token_urlsafe(32)
+_jwt_secret = os.environ.get("JWT_SECRET_KEY") or secrets.token_urlsafe(48)
+os.environ["PRO_CLIENT_SECRET"] = _pro_secret
+os.environ["JWT_SECRET_KEY"] = _jwt_secret
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -32,7 +42,6 @@ def seed_data():
     """Crée des données de test : 2 entreprises, utilisateurs, projets."""
     db = SessionLocal()
 
-    # Entreprise A
     company_a = Company(
         id="cmp_entreprise_a",
         name="BTP Entreprise A",
@@ -42,7 +51,6 @@ def seed_data():
     db.add(company_a)
     db.flush()
 
-    # Utilisateur owner de A
     user_a = User(
         id="usr_owner_a",
         email="owner@a.fr",
@@ -63,7 +71,6 @@ def seed_data():
     )
     db.add(mbr_a)
 
-    # Projet de A
     project_a = Project(
         id="prj_chantier_a1",
         company_id="cmp_entreprise_a",
@@ -92,7 +99,6 @@ def seed_data():
     )
     db.add(budget_a)
 
-    # Entreprise B (pour test d'isolation)
     company_b = Company(
         id="cmp_entreprise_b",
         name="BTP Entreprise B",
@@ -147,13 +153,13 @@ def seed_data():
 
 seed_data()
 
-print("\nDémarrage du serveur Laz sur http://localhost:8000")
-print("Endpoints disponibles:")
-print("  POST /api/v1/auth/login")
-print("  GET  /api/v1/integrations/pro/capabilities")
-print("  POST /api/v1/integrations/pro/authorize")
-print("  POST /api/v1/integrations/pro/token")
-print("  GET  /api/v1/projects")
+print("\n=== CONFIGURATION DE TEST ===")
+print(f"PRO_CLIENT_SECRET={_pro_secret}")
+print(f"JWT_SECRET_KEY={_jwt_secret}")
+print("Configurez ces valeurs dans les clients de test via les variables d'environnement.")
+print("=====================================\n")
+
+print("Démarrage du serveur Laz sur http://localhost:8000")
 
 import uvicorn
 uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")

@@ -6,6 +6,7 @@ Lance directement: python tests/test_pro_integration.py
 import os
 import sys
 import tempfile
+import secrets
 from datetime import datetime, timedelta, timezone
 
 # Configuration SQLite fichier temporaire avant les imports de l'application
@@ -13,7 +14,8 @@ _tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _tmp_db.close()
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp_db.name}"
 os.environ["APP_ENV"] = "test"
-os.environ["PRO_CLIENT_SECRET"] = "test-secret-32-chars-minimum!!"
+TEST_PRO_SECRET = secrets.token_urlsafe(32)
+os.environ["PRO_CLIENT_SECRET"] = TEST_PRO_SECRET
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -156,7 +158,7 @@ def run_tests():
             "grant_type": "authorization_code",
             "code": auth_code,
             "client_id": "batiswift-pro",
-            "client_secret": "test-secret-32-chars-minimum!!",
+            "client_secret": TEST_PRO_SECRET,
         },
     )
     assert response.status_code == 200, f"Attendu 200, obtenu {response.status_code}: {response.text}"
