@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable
 
 from fastapi import Depends, status
@@ -23,24 +25,21 @@ class AuthContext:
     user: User
     company: Company
     membership: Membership
+    is_pro_delegated: bool = False
+    pro_scopes: list[str] | None = None
 
 
-def get_auth_context(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    db: Session = Depends(get_db),
+def _hash_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _build_auth_context(
+    db: Session,
+    user_id: str,
+    company_id: str,
+    is_pro_delegated: bool = False,
+    pro_scopes: list[str] | None = None,
 ) -> AuthContext:
-    if credentials is None or not credentials.credentials:
-        raise AppError("UNAUTHORIZED", "Authentification requise.", status_code=status.HTTP_401_UNAUTHORIZED)
-    try:
-        payload = decode_access_token(credentials.credentials)
-    except Exception:
-        raise AppError("INVALID_TOKEN", "Session expirée ou jeton invalide.", status_code=status.HTTP_401_UNAUTHORIZED)
-
-    user_id = payload.get("sub")
-    company_id = payload.get("cid")
-    if not user_id or not company_id:
-        raise AppError("INVALID_TOKEN", "Contenu de jeton incomplet.", status_code=status.HTTP_401_UNAUTHORIZED)
-
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise AppError("UNAUTHORIZED", "Utilisateur inactif ou introuvable.", status_code=status.HTTP_401_UNAUTHORIZED)
@@ -59,11 +58,139 @@ def get_auth_context(
     if company is None:
         raise AppError("NOT_FOUND", "Entreprise introuvable.", status_code=status.HTTP_404_NOT_FOUND)
 
-    return AuthContext(user=user, company=company, membership=membership)
+    return AuthContext(
+        user=user,
+        company=company,
+        membership=membership,
+        is_pro_delegated=is_pro_delegated,
+        pro_scopes=pro_scopes or [],
+    )
+
+
+def _try_pro_delegated_token(credentials: str, db: Session) -> AuthContext | None:
+    """Essaie d'authentifier avec un jeton délégué Pro (hash en DB)."""
+    from app.models.pro_integration import ProDelegatedToken
+
+    token_hash = _hash_token(credentials)
+    delegated = db.scalar(
+        select(ProDelegatedToken).where(
+            ProDelegatedToken.token_hash == token_hash,
+            ProDelegatedToken.revoked.is_(False),
+        )
+    )
+    if delegated is None:
+        return None
+
+    now = datetime.now(timezone.utc)
+    if delegated.expires_at.replace(tzinfo=timezone.utc) < now:
+        return None
+
+    import json
+    try:
+        scopes = json.loads(delegated.scopes) if delegated.scopes else []
+    except (json.JSONDecodeError, TypeError):
+        scopes = []
+
+    return _build_auth_context(
+        db,
+        delegated.user_id,
+        delegated.company_id,
+        is_pro_delegated=True,
+        pro_scopes=scopes,
+    )
+
+
+def get_auth_context(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: Session = Depends(get_db),
+) -> AuthContext:
+    if credentials is None or not credentials.credentials:
+        raise AppError("UNAUTHORIZED", "Authentification requise.", status_code=status.HTTP_401_UNAUTHORIZED)
+
+    raw_token = credentials.credentials
+
+    # 1. Essayer comme JWT utilisateur standard
+    try:
+        payload = decode_access_token(raw_token)
+        user_id = payload.get("sub")
+        company_id = payload.get("cid")
+        if user_id and company_id:
+            return _build_auth_context(db, user_id, company_id)
+    except Exception:
+        pass
+
+    # 2. Essayer comme jeton délégué Pro
+    try:
+        ctx = _try_pro_delegated_token(raw_token, db)
+        if ctx is not None:
+            return ctx
+    except Exception:
+        pass
+
+    raise AppError("INVALID_TOKEN", "Session expirée ou jeton invalide.", status_code=status.HTTP_401_UNAUTHORIZED)
+
+
+# Mapping scopes Pro -> permissions Laz
+PRO_SCOPE_TO_PERMISSIONS: dict[str, set[str]] = {
+    "projects:read": {"view"},
+    "projects:write": {"create", "edit"},
+    "quotes:read": {"view"},
+    "quotes:write": {"create", "edit"},
+    "invoices:read": {"view"},
+    "invoices:write": {"create", "edit"},
+    "purchases:read": {"view"},
+    "purchases:write": {"create", "edit"},
+    "profitability:read": {"view"},
+    "tasks:read": {"view"},
+    "tasks:write": {"create", "edit", "delete"},
+    "documents:read": {"view"},
+    "documents:write": {"create", "edit"},
+    "contacts:read": {"view"},
+    "contacts:write": {"create", "edit"},
+    "finance:read": {"view"},
+    "dashboard:read": {"view"},
+}
+
+# Modules Laz correspondants aux scopes Pro
+PRO_SCOPE_TO_MODULE: dict[str, str] = {
+    "projects:read": "projects",
+    "projects:write": "projects",
+    "quotes:read": "quotes",
+    "quotes:write": "quotes",
+    "invoices:read": "invoices",
+    "invoices:write": "invoices",
+    "purchases:read": "purchases",
+    "purchases:write": "purchases",
+    "profitability:read": "profitability",
+    "tasks:read": "planning",
+    "tasks:write": "planning",
+    "documents:read": "documents",
+    "documents:write": "documents",
+    "contacts:read": "contacts",
+    "contacts:write": "contacts",
+    "finance:read": "finance",
+    "dashboard:read": "dashboard",
+}
 
 
 def require_permission(module: str, action: str = "view") -> Callable[[AuthContext], AuthContext]:
     def _dep(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
+        # Si c'est un jeton délégué Pro, vérifier les scopes
+        if ctx.is_pro_delegated:
+            scopes = ctx.pro_scopes or []
+            allowed_actions: set[str] = set()
+            for scope in scopes:
+                if PRO_SCOPE_TO_MODULE.get(scope) == module:
+                    allowed_actions.update(PRO_SCOPE_TO_PERMISSIONS.get(scope, set()))
+            if action not in allowed_actions and "admin" not in allowed_actions:
+                raise AppError(
+                    "FORBIDDEN",
+                    f"Scope Pro insuffisant pour {module}:{action}. Scopes: {scopes}",
+                    status_code=status.HTTP_403_FORBIDDEN,
+                )
+            return ctx
+
+        # Authentification utilisateur standard
         custom_matrix = None
         if isinstance(ctx.company.role_permissions, dict):
             custom_matrix = ctx.company.role_permissions.get(ctx.membership.role)

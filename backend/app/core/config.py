@@ -33,6 +33,10 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 26_214_400  # 25 Mo
     cookie_secure: bool = False
 
+    # Intégration BâtiSwift Pro (délégation de jetons)
+    pro_client_id: str = "batiswift-pro"
+    pro_client_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+
     @field_validator("jwt_secret_key", mode="before")
     @classmethod
     def _ensure_jwt_secret(cls, value: str | None, info) -> str:

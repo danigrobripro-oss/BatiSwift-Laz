@@ -25,3 +25,4 @@ storage/
 Thumbs.db
 .vscode/
 .idea/
+test_laz.db
