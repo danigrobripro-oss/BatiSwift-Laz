@@ -1,0 +1,1610 @@
+# BÂTISWIFT LAZ — CAHIER DES CHARGES MAÎTRE
+## Construction complète du logiciel — Produit, interface, architecture, fonctionnalités et intégration
+
+Tu interviens comme une équipe complète composée d'un directeur technique, d'un architecte logiciel, d'un développeur frontend senior, d'un développeur backend senior, d'un designer UX/UI spécialisé dans les logiciels professionnels et d'un ingénieur QA.
+
+Ta mission est de transformer le projet existant **BâtiSwift Laz** en un véritable logiciel professionnel de gestion destiné aux entreprises du bâtiment et des travaux publics (BTP).
+
+Il ne s'agit pas de créer une simple maquette, une landing page, un tableau de bord fictif ou une démonstration visuelle.
+
+Il s'agit de construire progressivement une application web complète, cohérente, utilisable, évolutive et techniquement sérieuse.
+
+---
+
+# PARTIE 1 — CONSIGNE ABSOLUE : EXAMINER LE PROJET AVANT DE MODIFIER LE CODE
+
+Tu dois commencer par examiner intégralement le dépôt GitHub importé.
+
+Le projet peut contenir plusieurs éléments :
+
+- Un premier lot frontend comprenant la structure principale de l'application et le tableau de bord.
+- Des lots frontend supplémentaires comprenant les autres pages et modules.
+- Une feuille de style de référence provenant de l'identité visuelle BâtiSwift.
+- Des fichiers de documentation et d'intégration.
+- Éventuellement, un backend FastAPI développé séparément.
+- Éventuellement, des composants, modèles de données ou contrats API déjà existants.
+
+Tu dois examiner tous les fichiers disponibles avant de prendre une décision technique.
+
+### Tes premières tâches obligatoires
+
+1. Analyser l'intégralité de l'arborescence.
+2. Identifier le framework, les technologies et les dépendances existantes.
+3. Identifier les pages déjà développées.
+4. Identifier les pages incomplètes ou absentes.
+5. Examiner les styles CSS et les composants visuels.
+6. Identifier les interactions déjà fonctionnelles.
+7. Identifier les données fictives et les fonctionnalités qui ne sont que des démonstrations.
+8. Examiner le backend s'il est présent.
+9. Identifier les routes API existantes, les modèles de données, l'authentification et les permissions.
+10. Identifier les éventuelles incohérences entre frontend et backend.
+
+Produis ensuite un diagnostic structuré.
+
+Tu ne dois surtout pas supprimer ou remplacer arbitrairement le travail existant.
+
+### Règles de préservation
+
+- Conserver les pages déjà développées lorsqu'elles sont exploitables.
+- Conserver la direction artistique BâtiSwift.
+- Conserver les composants réutilisables.
+- Éviter les réécritures inutiles.
+- Ne pas créer des pages en doublon.
+- Ne pas casser les fonctionnalités déjà présentes.
+- Ne pas remplacer un module existant par une simple page générique.
+- Ne pas inventer des fonctionnalités prétendument terminées.
+
+Si une réécriture est réellement nécessaire, expliquer pourquoi, identifier les fichiers concernés et préserver les fonctionnalités utiles.
+
+**Important :** le premier objectif est de comprendre le projet, pas de générer immédiatement un nouveau logiciel à partir de zéro.
+
+---
+
+# PARTIE 2 — IDENTITÉ ET POSITIONNEMENT DU PRODUIT
+
+## 2.1 Nom
+
+Le nom officiel du logiciel est :
+
+**BâtiSwift Laz**
+
+Laz est un logiciel de gestion professionnel destiné aux entreprises du BTP.
+
+Il appartient à l'écosystème BâtiSwift, mais constitue un produit autonome.
+
+## 2.2 Mission
+
+BâtiSwift Laz doit permettre à une entreprise du bâtiment de centraliser et piloter simplement :
+
+- Ses clients et fournisseurs.
+- Ses devis et factures.
+- Ses chantiers et interventions.
+- Ses budgets et sa rentabilité.
+- Ses dépenses et achats.
+- Ses équipes et plannings.
+- Ses documents et photos.
+- Ses tâches et communications internes.
+- Son activité quotidienne.
+
+L'objectif est de réduire les tâches administratives, faciliter le suivi des chantiers, améliorer la visibilité sur les coûts et faire gagner du temps aux professionnels.
+
+## 2.3 Public cible
+
+Le produit s'adresse notamment :
+
+- Aux artisans indépendants.
+- Aux petites entreprises du bâtiment.
+- Aux TPE et PME du BTP.
+- Aux entreprises d'électricité.
+- Aux entreprises de plomberie.
+- Aux entreprises de chauffage, ventilation et climatisation.
+- Aux entreprises de rénovation.
+- Aux entreprises de maintenance.
+- Aux entreprises de travaux publics.
+- Aux entreprises de construction et de second œuvre.
+- Aux responsables de chantier et dirigeants.
+
+Le logiciel doit être compréhensible pour des personnes qui ne sont pas expertes en informatique.
+
+## 2.4 Positionnement
+
+BâtiSwift Laz ne doit pas devenir un ERP industriel compliqué.
+
+Il doit être :
+
+- Simple à comprendre.
+- Rapide à utiliser.
+- Complet sur les fonctions essentielles.
+- Fiable dans ses calculs.
+- Adapté aux réalités du terrain.
+- Accessible sur ordinateur, tablette et smartphone.
+- Suffisamment évolutif pour accompagner la croissance d'une entreprise.
+
+La simplicité doit concerner l'utilisation, pas limiter la puissance du logiciel.
+
+## 2.5 Indépendance vis-à-vis de l'intelligence artificielle
+
+BâtiSwift Laz doit fonctionner parfaitement sans intelligence artificielle.
+
+Toutes les fonctions de gestion essentielles doivent être natives.
+
+L'intelligence artificielle appartient à **BâtiSwift Pro**, qui constitue une couche intelligente optionnelle.
+
+Ne rends jamais une fonctionnalité essentielle de Laz dépendante d'un abonnement IA, d'une clé API Gemini ou d'un autre fournisseur d'IA.
+
+Prévois une architecture permettant à BâtiSwift Pro de se connecter ultérieurement à Laz via des API sécurisées.
+
+---
+
+# PARTIE 3 — ARCHITECTURE GÉNÉRALE ET PRINCIPES TECHNIQUES
+
+## 3.1 Architecture cible
+
+Le projet doit être organisé en plusieurs couches clairement séparées :
+
+1. Interface utilisateur.
+2. Logique métier.
+3. API backend.
+4. Base de données relationnelle.
+5. Stockage documentaire.
+6. Authentification et autorisations.
+7. Synchronisation et fonctionnement hors connexion.
+8. Notifications et événements.
+9. Journalisation et audit.
+
+Chaque couche doit être maintenable et évolutive.
+
+## 3.2 Backend existant : règle de priorité
+
+L'architecture backend actuellement envisagée pour BâtiSwift Laz est :
+
+- Python.
+- FastAPI.
+- SQLAlchemy 2.0.
+- PostgreSQL.
+- Alembic pour les migrations.
+- API REST.
+- Authentification par jetons et renouvellement sécurisé des sessions.
+
+Si le dépôt contient déjà le backend FastAPI de Claude, tu dois l'examiner et travailler avec lui.
+
+Tu ne dois pas créer un deuxième backend de production qui ferait doublon.
+
+Tu dois notamment vérifier :
+
+- Les modèles SQLAlchemy.
+- Les relations entre entités.
+- Les migrations Alembic.
+- Les routes FastAPI.
+- Les schémas de validation.
+- Les permissions.
+- La séparation des données par entreprise.
+- Les services métier.
+- Les tests.
+- La gestion des erreurs.
+- La sécurité des endpoints.
+
+Si le backend est incomplet, identifie précisément les parties manquantes et complète-les en respectant son architecture.
+
+Si aucun backend FastAPI n'est présent, prépare une architecture backend FastAPI cohérente dans un répertoire séparé, avec les fichiers source, les modèles, les routes, les schémas et les migrations nécessaires.
+
+Ne prétends pas que ce backend fonctionne dans la prévisualisation Node.js de Google AI Studio si ce n'est pas réellement le cas.
+
+Le runtime de prévisualisation peut servir à tester l'interface et ses interactions. Le backend FastAPI doit rester un service distinct lorsque nécessaire.
+
+## 3.3 Frontend
+
+Le frontend doit être une application web moderne et responsive.
+
+Tu peux conserver et améliorer le frontend existant ou le faire évoluer vers une architecture React/TypeScript si cela apporte une réelle valeur.
+
+Toute migration doit préserver :
+
+- Les pages.
+- Les fonctionnalités.
+- Les styles.
+- Les interactions.
+- La navigation.
+- La cohérence visuelle.
+
+Ne migre pas simplement pour utiliser une technologie à la mode.
+
+Privilégie une architecture claire, modulaire et maintenable.
+
+## 3.4 Base de données
+
+Utilise une base de données relationnelle adaptée à un logiciel professionnel.
+
+PostgreSQL est la cible privilégiée.
+
+La base doit être organisée autour des entités métier :
+
+- Entreprises.
+- Utilisateurs.
+- Rôles et permissions.
+- Clients.
+- Fournisseurs.
+- Contacts.
+- Chantiers.
+- Interventions.
+- Devis.
+- Lignes de devis.
+- Factures.
+- Lignes de factures.
+- Paiements.
+- Dépenses.
+- Achats.
+- Fournisseurs et commandes.
+- Tâches.
+- Collaborateurs.
+- Affectations.
+- Temps de travail.
+- Documents.
+- Commentaires.
+- Notifications.
+- Historique des opérations.
+
+Les relations doivent être cohérentes et protégées par des contraintes adaptées.
+
+Ne crée pas une collection de bases de données indépendantes pour chaque module.
+
+## 3.5 Multi-entreprise
+
+Le logiciel doit être multi-tenant.
+
+Chaque entreprise possède son propre espace de travail.
+
+Les données d'une entreprise ne doivent jamais être accessibles à une autre entreprise sans autorisation explicite.
+
+Chaque ressource métier doit être rattachée à son entreprise.
+
+Toutes les requêtes doivent appliquer les contrôles d'accès nécessaires côté serveur.
+
+Ne considère jamais qu'un simple filtrage visuel frontend suffit à sécuriser les données.
+
+## 3.6 API
+
+Construis des API cohérentes et documentées.
+
+Prévois notamment :
+
+- Une convention de nommage homogène.
+- Des réponses structurées.
+- Des validations backend.
+- Une gestion claire des erreurs.
+- Une pagination.
+- Des filtres.
+- Des tris.
+- Des contrôles de permissions.
+- Une documentation OpenAPI.
+- Une version d'API stable.
+
+Le frontend doit utiliser un client API centralisé.
+
+Évite les appels réseau dispersés dans tous les composants.
+
+Prévois une configuration par environnement : développement, test et production.
+
+---
+
+# PARTIE 4 — IDENTITÉ VISUELLE BÂTISWIFT
+
+L'identité visuelle doit rester cohérente avec l'écosystème BâtiSwift.
+
+## 4.1 Logo
+
+Le logo officiel BâtiSwift doit être conservé.
+
+Si le logo officiel SVG est présent dans le dépôt, utilise-le.
+
+Ne le redessine pas.
+
+Ne modifie pas son symbole.
+
+Ne change pas ses proportions.
+
+N'invente pas un nouveau logo.
+
+Si le logo officiel n'est pas disponible, utilise un emplacement temporaire clairement identifié, sans prétendre qu'il s'agit du logo définitif.
+
+## 4.2 Couleurs
+
+Palette principale :
+
+- Violet BâtiSwift : `#7138D5`.
+- Violet lumineux : `#A879FF`.
+- Blanc et gris clair pour les surfaces.
+- Gris pour les structures et séparations.
+- Noir et gris foncé pour les textes.
+
+Le violet sert principalement à identifier les actions importantes et les éléments interactifs prioritaires.
+
+Le gris doit véritablement structurer l'interface, pas être utilisé uniquement pour les bordures.
+
+Évite :
+
+- Le beige.
+- Le doré.
+- Le marron.
+- Les palettes bleues de logiciels SaaS génériques.
+- Les dégradés décoratifs omniprésents.
+
+## 4.3 Typographie
+
+Utilise DM Sans pour l'interface, les tableaux, les données et les éléments opérationnels.
+
+Cormorant Garamond peut éventuellement apparaître dans quelques éléments éditoriaux, mais jamais dans les tableaux de gestion ou les formulaires.
+
+## 4.4 Style général
+
+Direction artistique :
+
+- Professionnelle.
+- Moderne.
+- Sobre.
+- Industrielle et architecturale.
+- Précise.
+- Lisible.
+- Distinctive.
+- Rapide.
+
+Privilégie les composants rectangulaires avec des arrondis modérés.
+
+Évite les interfaces trop rondes, les boutons systématiquement ovales, les badges partout et les cartes excessivement nombreuses.
+
+Les effets translucides peuvent être utilisés avec modération sur les headers, certains boutons et certains panneaux.
+
+Ne transforme pas toute l'application en interface vitrée.
+
+## 4.5 Cohérence entre les produits
+
+BâtiSwift Laz doit reprendre la même identité visuelle que BâtiSwift classique et BâtiSwift Pro.
+
+Il ne faut pas créer trois marques visuellement différentes.
+
+Conserve une cohérence sur :
+
+- Les couleurs.
+- Les typographies.
+- Les composants.
+- Les icônes.
+- Les comportements.
+- Les états interactifs.
+- Les notifications.
+- Les menus.
+
+L'interface de Laz doit néanmoins être adaptée à un logiciel de gestion : tableaux, formulaires, chantiers, documents, budgets et productivité.
+
+## 4.6 Responsive design
+
+L'application doit être conçue en priorité pour les usages mobiles, sans négliger l'expérience desktop.
+
+Elle doit fonctionner sur :
+
+- Ordinateur.
+- Tablette.
+- Smartphone.
+
+Sur ordinateur : navigation latérale et espace de travail large.
+
+Sur tablette : navigation compacte et composants adaptés.
+
+Sur mobile : navigation simplifiée, actions rapides, formulaires adaptés et accès direct aux informations importantes.
+
+Les tableaux complexes doivent pouvoir être consultés sur mobile sans devenir illisibles.
+
+---
+
+# PARTIE 5 — NAVIGATION PRINCIPALE
+
+L'application doit comporter les rubriques suivantes :
+
+1. Vue d'ensemble.
+2. Gestion commerciale.
+3. Gestion des chantiers.
+4. Gestion financière.
+5. Achats et approvisionnements.
+6. Planning et équipe.
+7. Documents.
+8. Contacts.
+9. Paramètres et administration.
+
+## 5.1 Barre latérale desktop
+
+Prévois :
+
+- Logo en haut à gauche.
+- Navigation principale.
+- Rubriques repliables.
+- Icônes cohérentes.
+- Indication claire de la page active.
+- Accès au profil et à l'entreprise.
+- Possibilité de réduire la barre latérale.
+
+## 5.2 Header
+
+Le header doit contenir notamment :
+
+- Le contexte de l'entreprise.
+- La recherche globale.
+- Les notifications.
+- L'accès au profil.
+- Les actions pertinentes selon la page.
+
+## 5.3 Bouton d'action rapide
+
+Prévois un bouton « + » permettant de créer rapidement :
+
+- Un chantier.
+- Un devis.
+- Une facture.
+- Une dépense.
+- Un achat.
+- Une tâche.
+- Un contact.
+- Une intervention.
+
+Les actions doivent respecter les permissions de l'utilisateur.
+
+Sur mobile, ce bouton doit être particulièrement accessible.
+
+## 5.4 Recherche globale
+
+La recherche doit permettre de retrouver rapidement :
+
+- Un client.
+- Un fournisseur.
+- Un chantier.
+- Un devis.
+- Une facture.
+- Un document.
+- Une tâche.
+- Une dépense.
+
+Les résultats doivent respecter les droits d'accès.
+
+---
+
+# PARTIE 6 — TABLEAU DE BORD ET VUE D'ENSEMBLE
+
+Le tableau de bord est l'espace de travail quotidien.
+
+Il ne doit pas être un simple écran décoratif.
+
+Il doit fournir une vue claire de l'activité de l'entreprise.
+
+## 6.1 Indicateurs
+
+Prévoir notamment :
+
+- Nombre de chantiers actifs.
+- Devis en attente.
+- Devis acceptés.
+- Factures impayées.
+- Paiements reçus.
+- Dépenses enregistrées.
+- Tâches en retard.
+- Prochaines interventions.
+- Alertes importantes.
+
+Les indicateurs doivent être calculés à partir des données réelles.
+
+## 6.2 Chantiers
+
+Afficher les chantiers actifs et leurs informations essentielles :
+
+- Nom.
+- Client.
+- Statut.
+- Avancement.
+- Responsable.
+- Dates.
+- Budget prévisionnel si disponible.
+
+## 6.3 Activité récente
+
+Afficher les événements importants :
+
+- Nouveau devis.
+- Facture créée.
+- Paiement enregistré.
+- Achat effectué.
+- Document ajouté.
+- Tâche terminée.
+- Commentaire publié.
+- Chantier modifié.
+
+## 6.4 Tâches prioritaires
+
+Afficher les tâches urgentes, en retard et à venir.
+
+## 6.5 Planning
+
+Afficher les prochaines interventions, échéances et rendez-vous.
+
+## 6.6 Tableau de bord par rôle
+
+Le tableau de bord doit être adapté au profil.
+
+Le dirigeant doit voir une vision globale.
+
+Le responsable de chantier doit voir les chantiers et tâches dont il a la responsabilité.
+
+Le collaborateur doit voir ses affectations et actions prioritaires.
+
+Ne montre jamais à un utilisateur des données auxquelles il n'a pas accès.
+
+---
+
+# PARTIE 7 — GESTION DES CHANTIERS
+
+La gestion des chantiers est l'un des modules centraux du logiciel.
+
+Chaque chantier doit disposer d'une fiche complète et centralisée.
+
+## 7.1 Création d'un chantier
+
+La création doit être rapide.
+
+Champs principaux :
+
+- Nom du chantier.
+- Client.
+- Adresse.
+- Date de début.
+- Date de fin prévisionnelle.
+- Responsable.
+- Description.
+
+Les autres informations peuvent être facultatives.
+
+## 7.2 Statuts
+
+Prévoir les statuts suivants :
+
+- À préparer.
+- Planifié.
+- En cours.
+- En pause.
+- Terminé.
+- Archivé.
+
+Les changements de statut doivent être historisés.
+
+## 7.3 Fiche chantier
+
+Organiser la fiche avec les onglets suivants :
+
+1. Vue d'ensemble.
+2. Budget et rentabilité.
+3. Achats.
+4. Équipe.
+5. Planning.
+6. Documents.
+7. Devis et factures.
+
+## 7.4 Vue d'ensemble
+
+Afficher :
+
+- Informations générales.
+- Client.
+- Adresse.
+- Dates.
+- Statut.
+- Responsable.
+- Progression.
+- Tâches associées.
+- Dernières activités.
+- Documents récents.
+- Alertes importantes.
+
+## 7.5 Budget et rentabilité
+
+C'est une fonctionnalité majeure de BâtiSwift Laz.
+
+Le logiciel doit comparer les prévisions avec la réalité.
+
+### Prévisionnel
+
+Avant le démarrage du chantier, permettre d'enregistrer :
+
+- Revenus prévus.
+- Coûts matériaux.
+- Main-d'œuvre prévue.
+- Sous-traitance prévue.
+- Autres coûts prévus.
+- Marge prévisionnelle.
+
+### Réel
+
+Pendant le chantier, enregistrer :
+
+- Achats réels.
+- Dépenses.
+- Heures travaillées.
+- Coûts de main-d'œuvre.
+- Sous-traitance.
+- Travaux supplémentaires.
+- Autres coûts.
+
+### Comparaison
+
+Afficher :
+
+- Budget initial.
+- Dépenses réelles.
+- Écart.
+- Montant restant.
+- Revenus prévus et facturés.
+- Marge prévisionnelle.
+- Marge calculée à partir des données réelles disponibles.
+
+Les formules doivent être exactes, explicites et testées.
+
+Ne confonds jamais chiffre d'affaires, encaissements, dépenses, marge et bénéfice net.
+
+Ne présente pas une marge calculée avant frais généraux et autres charges comme un bénéfice net.
+
+### Alertes
+
+Prévoir notamment :
+
+- Dépassement du budget matériaux.
+- Dépassement des heures prévues.
+- Diminution de la marge.
+- Dépense inhabituelle.
+- Achat non affecté à un chantier.
+- Travaux supplémentaires non chiffrés.
+
+Les alertes doivent expliquer leur raison.
+
+Elles ne doivent jamais modifier automatiquement les données financières.
+
+---
+
+# PARTIE 8 — GESTION COMMERCIALE : DEVIS ET FACTURES
+
+Cette rubrique doit comporter :
+
+1. Vue d'ensemble.
+2. Devis.
+3. Factures.
+4. Paiements.
+5. Acomptes et échéances.
+
+## 8.1 Devis
+
+Permettre de :
+
+- Créer un devis.
+- Choisir un client.
+- Ajouter des prestations.
+- Ajouter des matériaux.
+- Définir les quantités.
+- Définir les prix unitaires.
+- Ajouter des descriptions.
+- Ajouter des conditions.
+- Prévisualiser le document.
+- Enregistrer.
+- Télécharger.
+- Transmettre selon les fonctionnalités disponibles.
+
+Statuts :
+
+- Brouillon.
+- Envoyé.
+- Accepté.
+- Refusé.
+- Expiré.
+
+Un devis accepté peut être transformé en chantier.
+
+## 8.2 Éditeur de devis
+
+Créer un véritable éditeur intégré.
+
+Sur ordinateur :
+
+- Formulaire et lignes de devis à gauche.
+- Aperçu du document à droite.
+
+Sur mobile :
+
+- Formulaire adapté.
+- Aperçu consultable.
+- Actions accessibles.
+
+L'aperçu doit refléter les modifications en direct.
+
+## 8.3 Factures
+
+Permettre de créer une facture :
+
+- Depuis un devis accepté.
+- Depuis un chantier.
+- Directement.
+
+Prévoir :
+
+- Factures d'acompte.
+- Factures intermédiaires.
+- Factures finales.
+- Échéances.
+- Statuts.
+- Historique.
+
+## 8.4 Paiements
+
+Permettre d'enregistrer :
+
+- Date du paiement.
+- Montant.
+- Mode de paiement.
+- Facture associée.
+- Référence éventuelle.
+- Commentaire.
+
+Afficher les montants encaissés et les restes à recevoir.
+
+Ne simule pas de paiement bancaire si aucun prestataire n'est connecté.
+
+## 8.5 Modèles de documents
+
+Permettre de personnaliser les documents avec :
+
+- Logo.
+- Coordonnées.
+- Présentation.
+- Couleurs.
+- Mentions configurables.
+- Conditions.
+- Informations du client.
+
+**Limite importante :** ne construis pas de moteur fiscal, de comptabilité réglementaire ou de conformité fiscale nationale. BâtiSwift Laz n'a pas vocation à remplacer un logiciel comptable ou fiscal.
+
+---
+
+# PARTIE 9 — GESTION FINANCIÈRE
+
+La rubrique financière doit rester simple.
+
+Elle doit permettre de visualiser :
+
+- Total des devis acceptés.
+- Factures impayées.
+- Paiements reçus.
+- Dépenses enregistrées.
+- Échéances à venir.
+- Évolution des dépenses.
+- Répartition des dépenses par catégorie.
+
+Les dépenses doivent pouvoir être associées à un chantier ou à l'entreprise.
+
+Prévoir des filtres par période, chantier et catégorie.
+
+Ne construis pas :
+
+- Un logiciel comptable réglementaire.
+- Un moteur fiscal.
+- Un rapprochement bancaire complexe.
+- Une comptabilité générale complète.
+- Des déclarations fiscales.
+
+La rentabilité détaillée par chantier reste la fonction financière avancée principale.
+
+---
+
+# PARTIE 10 — ACHATS ET APPROVISIONNEMENTS
+
+Il faut distinguer les achats et les dépenses.
+
+Une dépense représente un montant dépensé.
+
+Un achat représente un processus d'approvisionnement.
+
+## 10.1 Fonctionnalités
+
+Permettre :
+
+- D'enregistrer un achat.
+- De choisir un fournisseur.
+- De renseigner les matériaux ou prestations.
+- D'indiquer les quantités.
+- D'enregistrer le montant.
+- De rattacher l'achat à un chantier.
+- De joindre un justificatif.
+- De suivre la réception.
+
+Statuts :
+
+- À commander.
+- Commandé.
+- Reçu.
+- Annulé.
+
+## 10.2 Liaison avec les finances
+
+Un achat peut générer une dépense lorsqu'il est effectivement enregistré comme coût.
+
+Évite les doubles comptabilisations.
+
+Un même achat ne doit pas être compté plusieurs fois dans les dépenses et la rentabilité.
+
+## 10.3 Fournisseurs
+
+Chaque fournisseur doit disposer d'une fiche centralisée :
+
+- Coordonnées.
+- Contacts.
+- Historique des achats.
+- Commandes.
+- Factures et justificatifs.
+- Paiements enregistrés.
+- Chantiers concernés.
+
+Ne construis pas un système de gestion de stock complexe au lancement.
+
+---
+
+# PARTIE 11 — CONTACTS
+
+Créer un module centralisé pour les clients et les fournisseurs.
+
+Une même entreprise peut être à la fois cliente et fournisseur.
+
+La fiche contact doit comporter :
+
+- Nom.
+- Entreprise.
+- Type de relation.
+- Adresse.
+- Téléphone.
+- E-mail.
+- Informations complémentaires.
+- Historique commercial.
+- Devis.
+- Factures.
+- Achats.
+- Chantiers associés.
+- Documents.
+
+Évite de créer plusieurs fiches pour une même entreprise.
+
+Prévois des recherches et filtres efficaces.
+
+---
+
+# PARTIE 12 — PLANNING ET ÉQUIPE
+
+## 12.1 Planning
+
+Créer un planning permettant de suivre :
+
+- Les chantiers.
+- Les interventions.
+- Les rendez-vous.
+- Les tâches.
+- Les affectations.
+- Les disponibilités.
+- Les heures de travail.
+
+Prévoir des vues adaptées : jour, semaine et mois.
+
+## 12.2 Équipe
+
+Chaque collaborateur possède un compte personnel.
+
+Le dirigeant invite les collaborateurs par e-mail.
+
+Chaque collaborateur rejoint l'espace de travail de l'entreprise.
+
+Ne crée pas un compte partagé unique pour toute l'équipe.
+
+## 12.3 Rôles
+
+Prévoir une hiérarchie :
+
+- Propriétaire.
+- Administrateur.
+- Modérateur ou responsable.
+- Collaborateur.
+
+Le propriétaire conserve le contrôle ultime de l'espace entreprise.
+
+## 12.4 Permissions détaillées
+
+Les permissions doivent pouvoir être configurées par module et par action :
+
+- Consulter.
+- Créer.
+- Modifier.
+- Supprimer.
+- Administrer.
+
+Prévoir également des restrictions par chantier.
+
+Exemple : un collaborateur peut consulter uniquement les chantiers auxquels il est affecté.
+
+Les permissions doivent être vérifiées côté backend.
+
+## 12.5 Travail sur le terrain
+
+Sur smartphone, les collaborateurs doivent pouvoir :
+
+- Consulter leurs chantiers.
+- Voir leurs tâches.
+- Consulter les documents autorisés.
+- Ajouter des photos.
+- Signaler un problème.
+- Enregistrer leurs heures.
+- Ajouter un commentaire.
+- Consulter leur planning.
+
+---
+
+# PARTIE 13 — COLLABORATION ET COMMUNICATION INTERNE
+
+Créer une collaboration native légère.
+
+L'objectif n'est pas de construire un réseau social.
+
+Les échanges doivent être directement liés au travail.
+
+## Fonctionnalités
+
+- Commentaires sur un chantier.
+- Discussions sur un document.
+- Commentaires sur un devis.
+- Discussions sur une tâche.
+- Fils de réponses.
+- Mentions @.
+- Réactions.
+- Notifications.
+- Partage de photos.
+- Partage de fichiers.
+- Historique des échanges.
+- Recherche.
+
+Un message peut être transformé en tâche ou en action à effectuer.
+
+Prévoir éventuellement un espace de discussion général de l'entreprise.
+
+Ne construis pas de visioconférence ni de messagerie sociale complète au lancement.
+
+---
+
+# PARTIE 14 — DOCUMENTS ET STOCKAGE
+
+Le module Documents doit centraliser les fichiers de l'entreprise.
+
+Types de fichiers :
+
+- PDF.
+- Images.
+- Photos de chantier.
+- Plans.
+- Documents bureautiques.
+- Justificatifs.
+- Factures.
+- Devis.
+- Documents divers.
+
+## 14.1 Stockage
+
+Sépare :
+
+- Les données métier dans PostgreSQL.
+- Les fichiers dans un stockage documentaire adapté.
+
+Ne stocke pas directement des fichiers lourds dans les tables de la base de données.
+
+## 14.2 Documents importés et externes
+
+Prévoir deux possibilités :
+
+1. Importer directement un document dans Laz.
+2. Enregistrer un lien vers un document hébergé chez un fournisseur externe.
+
+Laz ne doit pas prétendre posséder le fichier lorsqu'il ne conserve qu'un lien.
+
+## 14.3 Classement
+
+Un document doit pouvoir être retrouvé depuis plusieurs contextes :
+
+- Un chantier.
+- Un client.
+- Un fournisseur.
+- Un devis.
+- Une facture.
+- Une dépense.
+
+Évite de multiplier inutilement les copies du même fichier.
+
+## 14.4 Fonctionnalités
+
+- Import.
+- Aperçu.
+- Téléchargement.
+- Recherche.
+- Filtres.
+- Classement.
+- Historique.
+- Partage selon permissions.
+- Suppression protégée.
+
+Si une analyse documentaire intelligente est ajoutée ultérieurement par BâtiSwift Pro, elle devra proposer des rattachements et demander confirmation avant toute modification.
+
+---
+
+# PARTIE 15 — NOTIFICATIONS
+
+Créer un système centralisé de notifications.
+
+Prévoir des notifications liées à :
+
+- Un nouveau devis.
+- Une facture.
+- Un paiement.
+- Une tâche.
+- Une échéance.
+- Un chantier.
+- Une intervention.
+- Un achat.
+- Une livraison.
+- Une mention.
+- Un commentaire.
+- Une alerte de budget.
+
+Le header doit contenir une cloche avec un indicateur de notifications non lues.
+
+Au clic, afficher un panneau déroulant.
+
+Permettre :
+
+- De consulter les notifications.
+- De les marquer comme lues.
+- De filtrer.
+- D'accéder directement à l'objet concerné.
+
+Les notifications doivent respecter les permissions.
+
+Prévoir les notifications dans l'application et la possibilité d'utiliser les notifications de l'appareil lorsque cela est autorisé.
+
+---
+
+# PARTIE 16 — PARAMÈTRES ET ADMINISTRATION
+
+Prévoir les paramètres suivants :
+
+## Entreprise
+
+- Nom.
+- Logo.
+- Coordonnées.
+- Informations générales.
+- Préférences.
+
+## Utilisateurs
+
+- Invitations.
+- Gestion des comptes.
+- Rôles.
+- Permissions.
+- Désactivation.
+- Historique des accès si disponible.
+
+## Préférences internationales
+
+- Langue.
+- Devise.
+- Format de date.
+- Format numérique.
+- Fuseau horaire.
+- Unités de mesure.
+
+## Documents
+
+- Modèles de devis.
+- Modèles de factures.
+- Présentation.
+- Logo.
+
+## Sécurité
+
+- Sessions.
+- Déconnexion.
+- Paramètres d'authentification.
+- Double authentification lorsqu'elle est disponible.
+- Historique des connexions.
+
+## Abonnement
+
+Prévoir un espace de consultation et de gestion de l'abonnement Laz.
+
+Les abonnements Laz doivent être gérés dans Laz.
+
+Ne mélange pas les abonnements de Laz avec les tarifs de la marketplace BâtiSwift.
+
+---
+
+# PARTIE 17 — AUTHENTIFICATION ET ÉCOSYSTÈME BÂTISWIFT
+
+BâtiSwift Laz appartient à l'écosystème BâtiSwift.
+
+L'accès doit utiliser le compte BâtiSwift existant.
+
+Le parcours d'entrée doit proposer une connexion avec le compte existant, pas un système indépendant de création de compte sans lien avec BâtiSwift.
+
+L'objectif est de mettre en place une authentification partagée (SSO) lorsque l'infrastructure le permet.
+
+Tu dois examiner le système d'authentification existant dans BâtiSwift avant de définir le mécanisme définitif.
+
+Ne crée pas une deuxième identité utilisateur incompatible avec l'écosystème.
+
+Ne suppose pas que le SSO existe déjà : vérifie les mécanismes techniques disponibles.
+
+L'entreprise complète ensuite son profil dans Laz si nécessaire.
+
+Les informations déjà disponibles dans l'écosystème doivent être réutilisées lorsque cela est possible et autorisé.
+
+---
+
+# PARTIE 18 — INTERNATIONALISATION
+
+BâtiSwift Laz doit être conçu pour être international dès le départ.
+
+Il ne faut pas développer un produit français que l'on essaiera ensuite de transformer en produit international.
+
+Prévoir :
+
+- Plusieurs langues.
+- Plusieurs devises.
+- Formats de date configurables.
+- Formats numériques configurables.
+- Fuseaux horaires.
+- Unités de mesure configurables.
+- Caractères internationaux.
+- Formats d'adresse adaptés.
+- Paramètres locaux d'affichage.
+
+Le produit doit rester un logiciel unique.
+
+Ne développe pas une version nationale différente pour chaque pays.
+
+**Ne construis pas de moteur fiscal ou de conformité comptable nationale.**
+
+---
+
+# PARTIE 19 — PWA ET MODE HORS CONNEXION
+
+BâtiSwift Laz doit être une PWA.
+
+L'objectif est de proposer une application installable depuis le navigateur, sans imposer une publication sur les App Store au lancement.
+
+## 19.1 Installation
+
+Prévoir :
+
+- Manifest PWA.
+- Icônes.
+- Nom de l'application.
+- Couleurs de thème.
+- Service Worker.
+- Expérience installable.
+- Gestion du cache.
+
+## 19.2 Mode hors connexion
+
+Le logiciel doit rester utile lorsque le réseau est indisponible.
+
+Permettre, dans les limites des données synchronisées :
+
+- De consulter des informations déjà chargées.
+- D'ajouter des photos.
+- D'enregistrer des heures.
+- De saisir des dépenses.
+- De préparer des modifications.
+- De créer des tâches ou informations autorisées.
+
+## 19.3 Synchronisation
+
+Lorsque la connexion revient :
+
+- Synchroniser automatiquement les opérations en attente.
+- Identifier les modifications concurrentes.
+- Éviter les écrasements silencieux.
+- Afficher les conflits.
+- Demander une intervention lorsque nécessaire.
+- Conserver une trace des opérations synchronisées.
+
+Prévoir une stratégie de gestion des conflits.
+
+Ne prétends pas que toutes les pages et tous les fichiers sont disponibles hors connexion si ce n'est pas le cas.
+
+---
+
+# PARTIE 20 — SÉCURITÉ ET FIABILITÉ
+
+La sécurité doit être conçue dès le départ.
+
+Prévoir :
+
+- Protection des routes.
+- Contrôles d'accès côté serveur.
+- Isolation multi-tenant.
+- Validation des entrées.
+- Protection contre les accès non autorisés.
+- Gestion sécurisée des sessions.
+- Renouvellement des jetons.
+- Protection des secrets.
+- Limitation des requêtes sensibles.
+- Journalisation.
+- Historique des opérations importantes.
+- Sauvegardes.
+- Gestion des suppressions.
+- Protection des documents.
+- Tests des permissions.
+
+Ne place aucune clé API secrète dans le code frontend.
+
+Ne stocke pas de secrets dans GitHub.
+
+Utilise des variables d'environnement ou le gestionnaire de secrets approprié.
+
+Les opérations importantes doivent être traçables.
+
+Prévois une stratégie de sauvegarde et de restauration des données et des documents.
+
+---
+
+# PARTIE 21 — INTÉGRATION FUTURE DE BÂTISWIFT PRO
+
+BâtiSwift Pro est l'agent IA de l'écosystème.
+
+Il pourra exploiter les informations de Laz pour aider l'entreprise.
+
+Prépare donc une architecture permettant :
+
+- De consulter des données autorisées.
+- De préparer des devis.
+- D'analyser des chantiers.
+- De suivre les achats.
+- D'identifier des anomalies.
+- De préparer des comptes rendus.
+- D'aider à la coordination.
+- De proposer des actions.
+
+Mais Laz doit rester utilisable sans Pro.
+
+Toute action sensible initiée par Pro doit être soumise aux permissions et aux confirmations nécessaires.
+
+Ne construis pas cinq agents indépendants pour chaque module.
+
+Prévois des API et des événements métier propres, afin qu'un agent transversal puisse intervenir sur les différentes fonctions.
+
+À ce stade, ne développe pas tous les connecteurs vers des logiciels externes tiers.
+
+L'architecture doit simplement pouvoir les accueillir ultérieurement.
+
+---
+
+# PARTIE 22 — ONBOARDING ET AIDE
+
+Lors de la première connexion, afficher un accueil simple et utile.
+
+Proposer plusieurs possibilités :
+
+- Créer un premier chantier.
+- Ajouter un client.
+- Ajouter un fournisseur.
+- Créer un devis.
+- Enregistrer un achat.
+
+Ne force pas l'utilisateur à suivre un parcours rigide.
+
+Prévoir une découverte progressive.
+
+Créer un espace d'aide avec :
+
+- Tutoriels courts.
+- Explications par fonctionnalité.
+- Premières étapes.
+- Aide contextuelle.
+- Accès aux ressources BâtiSwift.
+
+Ne multiplie pas les fenêtres popup.
+
+L'utilisateur doit pouvoir apprendre à utiliser le logiciel sans être constamment interrompu.
+
+---
+
+# PARTIE 23 — PERFORMANCE ET QUALITÉ D'UTILISATION
+
+Le logiciel doit être rapide et léger.
+
+Priorités :
+
+- Chargement progressif.
+- Requêtes optimisées.
+- Pagination.
+- Images compressées.
+- Documents chargés à la demande.
+- Cache maîtrisé.
+- Composants réutilisables.
+- Peu de dépendances inutiles.
+- Interface fluide.
+- Gestion propre des états de chargement.
+- Gestion des erreurs compréhensible.
+
+L'application doit rester utilisable sur des téléphones modestes et des connexions lentes.
+
+Évite les animations lourdes et les effets visuels coûteux.
+
+Ne charge pas tous les chantiers, documents et historiques en même temps.
+
+---
+
+# PARTIE 24 — EXIGENCES DE FONCTIONNEMENT
+
+Chaque page doit être réellement reliée à son fonctionnement métier.
+
+Une page ne peut pas être considérée comme terminée uniquement parce qu'elle est jolie.
+
+Pour chaque module, vérifier :
+
+1. L'affichage.
+2. La création.
+3. La consultation.
+4. La modification.
+5. La suppression lorsque autorisée.
+6. La validation des formulaires.
+7. Les permissions.
+8. La persistance des données.
+9. Les relations avec les autres modules.
+10. Les états de chargement.
+11. Les erreurs.
+12. L'expérience mobile.
+
+Exemples :
+
+- Créer un client doit réellement enregistrer un client.
+- Créer un devis doit réellement enregistrer ses lignes et ses montants.
+- Transformer un devis accepté en chantier doit créer une relation cohérente.
+- Enregistrer un achat doit pouvoir alimenter les dépenses selon les règles définies.
+- Ajouter une dépense à un chantier doit actualiser les calculs concernés.
+- Affecter un collaborateur doit modifier les informations visibles selon ses permissions.
+- Ajouter un document doit permettre de le retrouver depuis les entités concernées.
+
+Ne laisse pas des boutons sans action.
+
+Ne laisse pas de formulaires qui ne font qu'afficher un message de succès.
+
+Ne conserve pas des données fictives dans les parcours de production.
+
+Si un service externe n'est pas configuré, indique clairement qu'il est indisponible au lieu de simuler une opération réussie.
+
+---
+
+# PARTIE 25 — TESTS ET VALIDATION
+
+Prévoir des tests à plusieurs niveaux.
+
+## Tests backend
+
+- Modèles.
+- Relations.
+- Routes API.
+- Validation.
+- Permissions.
+- Isolation des entreprises.
+- Calculs financiers.
+- Gestion des erreurs.
+- Migrations.
+
+## Tests frontend
+
+- Navigation.
+- Formulaires.
+- Tableaux.
+- Filtres.
+- Modales.
+- Actions.
+- Responsive.
+- Notifications.
+
+## Tests métier de bout en bout
+
+Tester au minimum le parcours suivant :
+
+1. Connexion.
+2. Création ou accès à une entreprise.
+3. Ajout d'un client.
+4. Création d'un devis.
+5. Acceptation du devis.
+6. Création du chantier.
+7. Création du budget prévisionnel.
+8. Ajout d'un achat.
+9. Enregistrement d'une dépense.
+10. Affectation d'un collaborateur.
+11. Création d'une tâche.
+12. Ajout d'un document.
+13. Création d'une facture.
+14. Enregistrement d'un paiement.
+15. Vérification des indicateurs et de la rentabilité.
+
+Tester également :
+
+- L'accès d'un collaborateur limité.
+- L'impossibilité d'accéder aux données d'une autre entreprise.
+- Les erreurs réseau.
+- La reprise après une période hors connexion.
+- Les conflits de synchronisation.
+
+Les calculs financiers doivent faire l'objet de tests dédiés.
+
+---
+
+# PARTIE 26 — MÉTHODE DE CONSTRUCTION OBLIGATOIRE
+
+Ne tente pas de produire tout le logiciel dans un seul bloc de code désorganisé.
+
+Travaille par phases, mais conserve une vision globale du produit.
+
+## Phase 1 — Audit
+
+- Examiner les fichiers.
+- Comprendre le frontend.
+- Examiner le backend disponible.
+- Identifier les lacunes.
+- Produire une cartographie du logiciel.
+- Proposer une architecture cible.
+
+Ne supprime rien.
+
+## Phase 2 — Consolidation du socle
+
+- Stabiliser la structure frontend.
+- Mettre en place les composants communs.
+- Harmoniser les styles.
+- Mettre en place le routage.
+- Créer le client API.
+- Organiser les états.
+- Préparer les erreurs et chargements.
+
+## Phase 3 — Modules métier
+
+Développer les modules dans un ordre cohérent :
+
+1. Authentification et espace entreprise.
+2. Contacts.
+3. Gestion commerciale.
+4. Chantiers.
+5. Rentabilité.
+6. Achats et dépenses.
+7. Planning et équipe.
+8. Documents.
+9. Notifications.
+10. Paramètres.
+
+Chaque module doit être relié aux autres.
+
+## Phase 4 — Collaboration
+
+- Comptes collaborateurs.
+- Rôles.
+- Permissions.
+- Affectations.
+- Commentaires.
+- Notifications.
+- Historique.
+
+## Phase 5 — PWA et offline
+
+- Installation.
+- Cache.
+- Stockage local.
+- File d'attente.
+- Synchronisation.
+- Gestion des conflits.
+
+## Phase 6 — Tests et stabilisation
+
+- Tests métier.
+- Tests de sécurité.
+- Tests responsive.
+- Tests de performance.
+- Correction des bugs.
+- Documentation.
+
+---
+
+# PARTIE 27 — RÈGLES DE TRAVAIL AVEC TOI
+
+Je veux pouvoir suivre le développement et visualiser le résultat dans la prévisualisation de Google AI Studio.
+
+Tu dois donc travailler de manière progressive et maintenir l'application exécutable aussi souvent que possible.
+
+À chaque étape :
+
+1. Explique brièvement ce que tu vas faire.
+2. Modifie les fichiers nécessaires.
+3. Lance ou vérifie la prévisualisation lorsque possible.
+4. Corrige les erreurs détectées.
+5. Vérifie que les pages précédentes fonctionnent encore.
+6. Indique les éléments réellement terminés.
+7. Indique les éléments encore incomplets.
+
+Ne prétends jamais qu'une fonction est terminée si elle ne l'est pas.
+
+Ne masque pas les erreurs.
+
+Ne crée pas de données de démonstration en les présentant comme des données réelles.
+
+Si une fonctionnalité dépend d'un service externe non configuré, indique-le clairement.
+
+Si une décision technique importante est nécessaire, explique les avantages et les conséquences avant de choisir une solution qui pourrait rendre le projet difficile à maintenir.
+
+Ne demande pas constamment une validation pour des détails mineurs : prends des décisions cohérentes avec ce cahier des charges.
+
+En revanche, ne prends pas de décision irréversible concernant l'architecture, la base de données ou la sécurité sans l'expliquer.
+
+---
+
+# PARTIE 28 — LIVRABLE FINAL ATTENDU
+
+Le résultat doit être un véritable projet logiciel organisé.
+
+Je veux retrouver :
+
+- Un frontend complet.
+- Un backend clairement identifié.
+- Une architecture de base de données.
+- Les modèles métier.
+- Les routes API.
+- Les migrations.
+- Les systèmes d'authentification et de permissions.
+- Les modules fonctionnels.
+- La PWA.
+- Les mécanismes de synchronisation.
+- Les tests.
+- La documentation.
+- Les instructions de configuration.
+- Les instructions de lancement.
+- Les variables d'environnement documentées.
+- Les instructions de déploiement.
+
+L'organisation des dossiers doit être claire.
+
+Le code doit être lisible, modulaire et maintenable.
+
+Le projet doit pouvoir être récupéré depuis GitHub et poursuivi dans VS Code.
+
+Ne laisse pas le projet dépendre exclusivement de Google AI Studio.
+
+---
+
+# PARTIE 29 — CE QUE TU DOIS FAIRE MAINTENANT
+
+Commence par l'audit du dépôt importé.
+
+Je veux que tu me présentes :
+
+1. La structure actuelle du projet.
+2. Les pages frontend que tu as trouvées.
+3. Les fonctionnalités déjà présentes.
+4. Les fonctionnalités manquantes.
+5. L'état réel du backend.
+6. Les problèmes techniques détectés.
+7. L'architecture que tu proposes.
+8. Le plan de développement par phases.
+
+Ensuite, commence la consolidation du socle et la construction du logiciel.
+
+**Ne repars pas de zéro sans raison. Ne détruis pas le frontend existant. Ne crée pas deux backends concurrents. Ne transforme pas Laz en simple prototype.**
+
+L'objectif est de construire un logiciel BTP professionnel, international, fiable et évolutif.
+
+La priorité absolue est l'utilité réelle pour les entreprises du bâtiment.
+
+**BâtiSwift Laz : conçu pour le monde, pensé pour les entreprises du BTP.**

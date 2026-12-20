@@ -1,0 +1,17 @@
+{
+  "name": "batiswift-laz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "BâtiSwift Laz — logiciel international de gestion pour les entreprises du BTP",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check frontend/sw.js && node --check frontend/js/app.js && for f in frontend/js/core/*.js frontend/js/views/*.js; do node --check \"$f\" || exit 1; done",
+    "lint": "node --check server.js && node --check frontend/sw.js && node --check frontend/js/app.js && for f in frontend/js/core/*.js frontend/js/views/*.js; do node --check \"$f\" || exit 1; done"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

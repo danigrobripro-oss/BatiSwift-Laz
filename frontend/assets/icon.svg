@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="BâtiSwift Laz">
+  <rect width="512" height="512" fill="#7138D5"/>
+  <rect x="44" y="44" width="424" height="424" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="6"/>
+  <text x="256" y="348" text-anchor="middle" font-family="DM Sans, Arial, sans-serif" font-size="300" font-weight="700" fill="#FFFFFF" letter-spacing="-14">B</text>
+</svg>

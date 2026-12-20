@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#7138D5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="BâtiSwift">
+  <meta name="description" content="BâtiSwift Laz — logiciel international de gestion pour les entreprises du BTP.">
+  <meta property="og:title" content="BâtiSwift Laz">
+  <meta property="og:description" content="BâtiSwift Laz — logiciel international de gestion pour les entreprises du BTP.">
+  <title>BâtiSwift Laz — Vue d'ensemble</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/assets/icon.svg">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/laz.css">
+  <link rel="stylesheet" href="./css/laz-modules.css">
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" id="sidebar" aria-label="Navigation principale">
+      <div class="brand-row">
+        <a class="brand" href="#dashboard" data-page="dashboard" aria-label="BâtiSwift Laz, accueil">
+          <span class="brand-mark" aria-hidden="true" title="Monogramme provisoire en attente du SVG officiel">B</span>
+          <span class="brand-name">BâtiSwift <strong>Laz</strong></span>
+        </a>
+        <button type="button" class="icon-button sidebar-collapse-btn" id="sidebarCollapseBtn" aria-label="Réduire le menu" title="Réduire / déployer">
+          <span data-icon="sidebar" data-icon-size="16"></span>
+        </button>
+      </div>
+
+      <div class="workspace-switcher" id="workspaceSwitcher">
+        <span class="workspace-avatar" id="workspaceAvatar">BT</span>
+        <span class="workspace-copy">
+          <strong id="workspaceName">Bâtiment &amp; Travaux</strong>
+          <small>Espace entreprise</small>
+        </span>
+      </div>
+
+      <div class="nav-caption">ESPACE DE TRAVAIL</div>
+      <nav class="main-nav" id="mainNav">
+        <a class="nav-link active" href="#dashboard" data-page="dashboard">
+          <span class="nav-icon" data-icon="dashboard" data-icon-size="16"></span>
+          <span class="nav-label">Vue d'ensemble</span>
+        </a>
+        <div class="nav-group">
+          <button class="nav-link nav-group-toggle" type="button" aria-expanded="true">
+            <span class="nav-icon" data-icon="commercial" data-icon-size="16"></span>
+            <span class="nav-label">Gestion commerciale</span>
+            <span class="nav-chevron" data-icon="chevronDown" data-icon-size="14"></span>
+          </button>
+          <div class="nav-children">
+            <a href="#commercial" data-page="commercial">Vue commerciale</a>
+            <a href="#quotes" data-page="quotes">Devis</a>
+            <a href="#invoices" data-page="invoices">Factures</a>
+            <a href="#payments" data-page="payments">Paiements</a>
+            <a href="#milestones" data-page="milestones">Acomptes &amp; échéances</a>
+          </div>
+        </div>
+        <div class="nav-group">
+          <button class="nav-link nav-group-toggle" type="button" aria-expanded="true">
+            <span class="nav-icon" data-icon="projects" data-icon-size="16"></span>
+            <span class="nav-label">Gestion des chantiers</span>
+            <span class="nav-chevron" data-icon="chevronDown" data-icon-size="14"></span>
+          </button>
+          <div class="nav-children">
+            <a href="#projects" data-page="projects">Tous les chantiers</a>
+            <a href="#profitability" data-page="profitability">Budget &amp; rentabilité</a>
+          </div>
+        </div>
+        <a class="nav-link" href="#finance" data-page="finance">
+          <span class="nav-icon" data-icon="finance" data-icon-size="16"></span>
+          <span class="nav-label">Gestion financière</span>
+        </a>
+        <a class="nav-link" href="#purchases" data-page="purchases">
+          <span class="nav-icon" data-icon="purchases" data-icon-size="16"></span>
+          <span class="nav-label">Achats &amp; approvisionnements</span>
+        </a>
+        <a class="nav-link" href="#planning" data-page="planning">
+          <span class="nav-icon" data-icon="planning" data-icon-size="16"></span>
+          <span class="nav-label">Planning &amp; Équipe</span>
+        </a>
+        <a class="nav-link" href="#documents" data-page="documents">
+          <span class="nav-icon" data-icon="documents" data-icon-size="16"></span>
+          <span class="nav-label">Documents</span>
+        </a>
+        <a class="nav-link" href="#contacts" data-page="contacts">
+          <span class="nav-icon" data-icon="contacts" data-icon-size="16"></span>
+          <span class="nav-label">Contacts</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button type="button" class="nav-link pwa-install-nav" data-pwa-install hidden>
+          <span class="nav-icon" data-icon="download" data-icon-size="16"></span>
+          <span class="nav-label">Installer Laz</span>
+        </button>
+        <a class="nav-link" href="#help" data-page="help">
+          <span class="nav-icon" data-icon="help" data-icon-size="16"></span>
+          <span class="nav-label">Aide &amp; tutoriels</span>
+        </a>
+        <a class="nav-link" href="#settings" data-page="settings">
+          <span class="nav-icon" data-icon="settings" data-icon-size="16"></span>
+          <span class="nav-label">Paramètres</span>
+        </a>
+        <div class="sidebar-user">
+          <span class="user-avatar" id="sidebarUserAvatar">DG</span>
+          <span class="sidebar-user-meta">
+            <strong id="sidebarUserName">Compte entreprise</strong>
+            <small id="sidebarUserRole">Propriétaire</small>
+          </span>
+          <button type="button" class="icon-button" id="sidebarAccountBtn" aria-label="Compte et connexion">
+            <span data-icon="shield" data-icon-size="15"></span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="mobile-overlay" id="mobileOverlay"></div>
+
+    <main class="main-area">
+      <div class="offline-banner" id="offlineBanner" hidden></div>
+      <div class="mode-banner mode-local" id="apiModeBanner"></div>
+
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-button mobile-menu" id="mobileMenu" type="button" aria-label="Ouvrir le menu">
+            <span data-icon="menu" data-icon-size="18"></span>
+          </button>
+          <div class="breadcrumb">
+            <span>Mon espace</span>
+            <span class="crumb-sep">/</span>
+            <strong id="breadcrumbCurrent">Vue d'ensemble</strong>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <label class="global-search" id="globalSearchTrigger">
+            <span data-icon="search" data-icon-size="15"></span>
+            <input id="globalSearch" type="search" placeholder="Rechercher dans Laz…" aria-label="Recherche globale">
+            <kbd>⌘ K</kbd>
+          </label>
+          <button type="button" class="button button-secondary pwa-install-top" data-pwa-install hidden>
+            <span data-icon="download" data-icon-size="14"></span>
+            <span>Installer</span>
+          </button>
+          <div class="popover-wrap">
+            <button class="icon-button notification-button" id="notificationButton" type="button" aria-label="Notifications">
+              <span data-icon="bell" data-icon-size="17"></span>
+              <i class="notification-dot" id="notificationDot"></i>
+            </button>
+            <div class="popover notification-popover" id="notificationPopover" hidden>
+              <div class="popover-heading">
+                <strong>Notifications</strong>
+                <button type="button" class="text-button" id="markAllRead">Tout marquer comme lu</button>
+              </div>
+              <div id="notificationPopoverList"></div>
+              <button type="button" class="popover-footer popover-footer-btn" id="viewAllNotifBtn">Toutes les notifications</button>
+            </div>
+          </div>
+          <span class="topbar-divider"></span>
+          <button type="button" class="profile-button" id="profileButton">
+            <span class="user-avatar" id="topbarUserAvatar">DG</span>
+            <span class="profile-label">Mon compte</span>
+            <span data-icon="chevronDown" data-icon-size="14"></span>
+          </button>
+        </div>
+      </header>
+
+      <section class="page-content" id="pageContent" aria-live="polite"></section>
+      <footer class="page-footer">
+        <span>BâtiSwift Laz</span>
+        <span>Votre activité, clairement organisée.</span>
+      </footer>
+    </main>
+
+    <!-- Navigation rapide mobile (bottom bar) -->
+    <nav class="mobile-bottom-nav" aria-label="Navigation rapide mobile">
+      <a href="#dashboard" data-page="dashboard"><span data-icon="dashboard" data-icon-size="18"></span><small>Accueil</small></a>
+      <a href="#projects" data-page="projects"><span data-icon="projects" data-icon-size="18"></span><small>Chantiers</small></a>
+      <button type="button" class="mobile-fab" id="mobileQuickAdd" aria-label="Nouvelle action"><span data-icon="plus" data-icon-size="22"></span></button>
+      <a href="#quotes" data-page="quotes"><span data-icon="commercial" data-icon-size="18"></span><small>Devis</small></a>
+      <a href="#planning" data-page="planning"><span data-icon="planning" data-icon-size="18"></span><small>Planning</small></a>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

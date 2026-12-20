@@ -1,0 +1,27 @@
+# Secrets et environnements locaux (ne jamais commiter dans le dépôt public)
+.env
+backend/.env
+*.local
+
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Stockage documentaire local
+backend/storage/
+storage/
+
+# Système & éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
