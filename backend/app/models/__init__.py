@@ -5,6 +5,12 @@ from app.models.commercial import Invoice, InvoiceLine, Milestone, Payment, Quot
 from app.models.finance import Expense, Purchase
 from app.models.planning import Task, TimeEntry
 from app.models.collaboration import AuditLog, Comment, Document, DocumentLink, Notification, SyncOperation
+from app.models.pro_integration import (
+    ProAuthorization,
+    ProAuthorizationCode,
+    ProDelegatedToken,
+    IdempotencyKey,
+)
 
 __all__ = [
     "Company",
@@ -33,4 +39,8 @@ __all__ = [
     "Notification",
     "AuditLog",
     "SyncOperation",
+    "ProAuthorization",
+    "ProAuthorizationCode",
+    "ProDelegatedToken",
+    "IdempotencyKey",
 ]

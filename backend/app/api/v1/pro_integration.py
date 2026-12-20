@@ -1,25 +1,481 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import hashlib
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, Header, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.api.deps import AuthContext, get_auth_context
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.db.session import get_db
+from app.models.pro_integration import (
+    IdempotencyKey,
+    ProAuthorization,
+    ProAuthorizationCode,
+    ProDelegatedToken,
+)
+from app.models.tenant import Membership, User
+from app.services.audit import log_audit
 
-router = APIRouter(prefix="/integrations/pro", tags=["Passerelle future BâtiSwift Pro"])
+router = APIRouter(prefix="/integrations/pro", tags=["Intégration BâtiSwift Pro"])
+
+# Scopes lisibles disponibles pour Pro
+AVAILABLE_READ_SCOPES = [
+    "projects:read",
+    "quotes:read",
+    "invoices:read",
+    "purchases:read",
+    "profitability:read",
+    "tasks:read",
+    "documents:read",
+    "contacts:read",
+    "finance:read",
+]
+
+# Scopes d'écriture (nécessitent validation utilisateur)
+AVAILABLE_WRITE_SCOPES = [
+    "projects:write",
+    "quotes:write",
+    "invoices:write",
+    "purchases:write",
+    "tasks:write",
+    "documents:write",
+    "contacts:write",
+]
+
+ALL_SCOPES = AVAILABLE_READ_SCOPES + AVAILABLE_WRITE_SCOPES
+
+# Durée de vie des codes et tokens
+AUTHORIZATION_CODE_TTL_MINUTES = 10
+DELEGATED_TOKEN_TTL_HOURS = 1
+IDEMPOTENCY_TTL_HOURS = 24
+
+
+def _hash_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _json_list(value: str | list[str]) -> list[str]:
+    if isinstance(value, list):
+        return value
+    try:
+        parsed = json.loads(value)
+        return parsed if isinstance(parsed, list) else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def _dump_json_list(items: list[str]) -> str:
+    return json.dumps(items, ensure_ascii=False)
+
+
+class AuthorizeRequest(BaseModel):
+    pro_client_id: str = Field(min_length=1, max_length=128)
+    scopes: list[str] = Field(default_factory=list)
+    company_id: str | None = None
+
+
+class TokenRequest(BaseModel):
+    grant_type: str = Field(pattern="^authorization_code$")
+    code: str = Field(min_length=1, max_length=256)
+    client_id: str = Field(min_length=1, max_length=128)
+    client_secret: str = Field(min_length=1, max_length=256)
+
+
+class RevokeRequest(BaseModel):
+    token_hash: str | None = None
+    revoke_all: bool = False
 
 
 @router.get("/capabilities")
-def pro_capabilities(ctx: AuthContext = Depends(get_auth_context)) -> dict[str, object]:
-    """Contrat en lecture seule préparé pour une future intégration optionnelle BâtiSwift Pro.
-    BâtiSwift Laz reste 100 % autonome sans dépendance à l'IA."""
+def pro_capabilities(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)) -> dict[str, object]:
+    """Retourne les capacités d'intégration Pro pour l'entreprise courante."""
+    auth = db.scalar(
+        select(ProAuthorization).where(
+            ProAuthorization.company_id == ctx.company.id,
+            ProAuthorization.status == "active",
+        )
+    )
     return {
         "company_id": ctx.company.id,
         "autonomous_mode": True,
-        "pro_connected": False,
-        "available_read_scopes": [
-            "projects:read",
-            "quotes:read",
-            "profitability:read",
-            "tasks:read",
-        ],
-        "note": "Aucune donnée n'est transmise vers un service IA externe tant que l'entreprise n'active pas BâtiSwift Pro.",
+        "pro_connected": auth is not None,
+        "pro_client_id": auth.pro_client_id if auth else None,
+        "available_read_scopes": AVAILABLE_READ_SCOPES,
+        "available_write_scopes": AVAILABLE_WRITE_SCOPES,
+        "granted_scopes": _json_list(auth.scopes) if auth else [],
+        "note": (
+            "Laz reste 100 % autonome. Pro accède aux données via des jetons délégués "
+            "avec scopes limités et expiration."
+        ),
     }
+
+
+@router.post("/authorize", status_code=201)
+def authorize_pro(
+    payload: AuthorizeRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Autorise Pro à accéder aux données de l'entreprise au nom de l'utilisateur.
+
+    Nécessite que l'utilisateur soit owner ou admin de l'entreprise.
+    """
+    if ctx.membership.role not in ("owner", "admin"):
+        raise AppError(
+            "FORBIDDEN",
+            "Seuls les owners et admins peuvent autoriser l'intégration Pro.",
+            status_code=403,
+        )
+
+    # Valider les scopes demandés
+    requested_scopes = [s for s in payload.scopes if s in ALL_SCOPES]
+    if not requested_scopes:
+        requested_scopes = AVAILABLE_READ_SCOPES.copy()
+
+    # Générer un code d'autorisation à usage unique
+    raw_code = secrets.token_urlsafe(32)
+    code_hash = _hash_token(raw_code)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=AUTHORIZATION_CODE_TTL_MINUTES)
+
+    auth_code = ProAuthorizationCode(
+        company_id=ctx.company.id,
+        user_id=ctx.user.id,
+        pro_client_id=payload.pro_client_id,
+        code_hash=code_hash,
+        scopes=_dump_json_list(requested_scopes),
+        used=False,
+        expires_at=expires_at,
+    )
+    db.add(auth_code)
+    db.commit()
+
+    log_audit(
+        db, ctx.company.id, ctx.user.id, ctx.user.full_name,
+        "pro.authorize", f"Autorisation Pro demandée par {payload.pro_client_id}",
+    )
+    db.commit()
+
+    return {
+        "authorization_code": raw_code,
+        "expires_at": expires_at.isoformat(),
+        "scopes": requested_scopes,
+        "pro_client_id": payload.pro_client_id,
+    }
+
+
+@router.post("/token")
+def exchange_token(
+    payload: TokenRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Échange un code d'autorisation contre un jeton délégué.
+
+    Le client_secret doit correspondre à la configuration Pro.
+    """
+    settings = get_settings()
+    expected_secret = getattr(settings, "pro_client_secret", None) or "dev-pro-secret-change-in-prod"
+
+    if payload.client_secret != expected_secret:
+        raise AppError("INVALID_CLIENT", "Client secret invalide.", status_code=401)
+
+    code_hash = _hash_token(payload.code)
+    auth_code = db.scalar(
+        select(ProAuthorizationCode).where(
+            ProAuthorizationCode.code_hash == code_hash,
+            ProAuthorizationCode.pro_client_id == payload.client_id,
+            ProAuthorizationCode.used.is_(False),
+        )
+    )
+    if auth_code is None:
+        raise AppError("INVALID_CODE", "Code d'autorisation invalide ou déjà utilisé.", status_code=400)
+
+    now = datetime.now(timezone.utc)
+    if auth_code.expires_at.replace(tzinfo=timezone.utc) < now:
+        raise AppError("EXPIRED_CODE", "Code d'autorisation expiré.", status_code=400)
+
+    # Vérifier que l'utilisateur a toujours une membership active
+    membership = db.scalar(
+        select(Membership).where(
+            Membership.user_id == auth_code.user_id,
+            Membership.company_id == auth_code.company_id,
+            Membership.is_active.is_(True),
+        )
+    )
+    if membership is None:
+        raise AppError("NO_MEMBERSHIP", "L'utilisateur n'a plus accès à cette entreprise.", status_code=403)
+
+    # Marquer le code comme utilisé
+    auth_code.used = True
+
+    # Créer le jeton délégué
+    raw_token = secrets.token_urlsafe(48)
+    token_hash = _hash_token(raw_token)
+    scopes = _json_list(auth_code.scopes)
+    expires_at = now + timedelta(hours=DELEGATED_TOKEN_TTL_HOURS)
+
+    delegated = ProDelegatedToken(
+        company_id=auth_code.company_id,
+        user_id=auth_code.user_id,
+        pro_client_id=payload.client_id,
+        token_hash=token_hash,
+        scopes=_dump_json_list(scopes),
+        revoked=False,
+        expires_at=expires_at,
+    )
+    db.add(delegated)
+
+    # Créer ou mettre à jour l'autorisation persistante
+    existing_auth = db.scalar(
+        select(ProAuthorization).where(
+            ProAuthorization.company_id == auth_code.company_id,
+            ProAuthorization.pro_client_id == payload.client_id,
+        )
+    )
+    if existing_auth:
+        existing_auth.scopes = _dump_json_list(scopes)
+        existing_auth.status = "active"
+        existing_auth.revoked_at = None
+        existing_auth.user_id = auth_code.user_id
+    else:
+        db.add(ProAuthorization(
+            company_id=auth_code.company_id,
+            user_id=auth_code.user_id,
+            pro_client_id=payload.client_id,
+            scopes=_dump_json_list(scopes),
+            status="active",
+            created_by_user_id=auth_code.user_id,
+        ))
+
+    db.commit()
+
+    return {
+        "access_token": raw_token,
+        "token_type": "Bearer",
+        "expires_in": DELEGATED_TOKEN_TTL_HOURS * 3600,
+        "scopes": scopes,
+        "company_id": auth_code.company_id,
+        "user_id": auth_code.user_id,
+    }
+
+
+@router.post("/revoke")
+def revoke_pro(
+    payload: RevokeRequest,
+    ctx: AuthContext = Depends(get_auth_context),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Révoque une autorisation Pro pour l'entreprise."""
+    if ctx.membership.role not in ("owner", "admin"):
+        raise AppError(
+            "FORBIDDEN",
+            "Seuls les owners et admins peuvent révoquer l'intégration Pro.",
+            status_code=403,
+        )
+
+    if payload.revoke_all:
+        auths = db.scalars(
+            select(ProAuthorization).where(
+                ProAuthorization.company_id == ctx.company.id,
+                ProAuthorization.status == "active",
+            )
+        ).all()
+        for auth in auths:
+            auth.status = "revoked"
+            auth.revoked_at = datetime.now(timezone.utc)
+        tokens = db.scalars(
+            select(ProDelegatedToken).where(
+                ProDelegatedToken.company_id == ctx.company.id,
+                ProDelegatedToken.revoked.is_(False),
+            )
+        ).all()
+        for token in tokens:
+            token.revoked = True
+        db.commit()
+        return {"revoked": len(auths), "revoke_all": True}
+
+    if payload.token_hash:
+        token_hash = _hash_token(payload.token_hash)
+        token = db.scalar(
+            select(ProDelegatedToken).where(
+                ProDelegatedToken.token_hash == token_hash,
+                ProDelegatedToken.company_id == ctx.company.id,
+            )
+        )
+        if token:
+            token.revoked = True
+            db.commit()
+            return {"revoked": 1, "token_id": token.id}
+        raise AppError("NOT_FOUND", "Jeton introuvable.", status_code=404)
+
+    raise AppError("INVALID_REQUEST", "Specifiez token_hash ou revoke_all=true.", status_code=400)
+
+
+@router.get("/status")
+def pro_status(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)) -> dict[str, object]:
+    """Retourne le statut des autorisations Pro actives pour l'entreprise."""
+    auths = db.scalars(
+        select(ProAuthorization).where(
+            ProAuthorization.company_id == ctx.company.id,
+        )
+    ).all()
+    return {
+        "company_id": ctx.company.id,
+        "authorizations": [
+            {
+                "id": a.id,
+                "pro_client_id": a.pro_client_id,
+                "scopes": _json_list(a.scopes),
+                "status": a.status,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+                "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+            }
+            for a in auths
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dépendance pour vérifier un jeton délégué Pro
+# ---------------------------------------------------------------------------
+
+def get_pro_delegated_context(
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    """Vérifie un jeton délégué Pro et retourne le contexte.
+
+    À utiliser sur les routes Laz qui doivent accepter les appels Pro.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise AppError("UNAUTHORIZED", "Jeton délégué requis.", status_code=401)
+
+    raw_token = authorization[7:].strip()
+    token_hash = _hash_token(raw_token)
+    delegated = db.scalar(
+        select(ProDelegatedToken).where(
+            ProDelegatedToken.token_hash == token_hash,
+            ProDelegatedToken.revoked.is_(False),
+        )
+    )
+    if delegated is None:
+        raise AppError("INVALID_TOKEN", "Jeton délégué invalide.", status_code=401)
+
+    now = datetime.now(timezone.utc)
+    if delegated.expires_at.replace(tzinfo=timezone.utc) < now:
+        raise AppError("EXPIRED_TOKEN", "Jeton délégué expiré.", status_code=401)
+
+    # Vérifier que la membership est toujours active
+    membership = db.scalar(
+        select(Membership).where(
+            Membership.user_id == delegated.user_id,
+            Membership.company_id == delegated.company_id,
+            Membership.is_active.is_(True),
+        )
+    )
+    if membership is None:
+        raise AppError("NO_MEMBERSHIP", "L'utilisateur n'a plus accès à cette entreprise.", status_code=403)
+
+    user = db.get(User, delegated.user_id)
+    if user is None or not user.is_active:
+        raise AppError("UNAUTHORIZED", "Utilisateur inactif.", status_code=401)
+
+    return {
+        "user": user,
+        "company_id": delegated.company_id,
+        "user_id": delegated.user_id,
+        "role": membership.role,
+        "scopes": _json_list(delegated.scopes),
+        "is_pro_delegated": True,
+    }
+
+
+def require_pro_scope(scope: str):
+    """Decorator pour exiger un scope spécifique sur un jeton délégué Pro."""
+    def _dep(ctx: dict = Depends(get_pro_delegated_context)) -> dict:
+        scopes = ctx.get("scopes", [])
+        if scope not in scopes and "admin" not in scopes:
+            raise AppError(
+                "FORBIDDEN",
+                f"Scope requis : {scope}.",
+                status_code=403,
+            )
+        return ctx
+    return _dep
+
+
+# ---------------------------------------------------------------------------
+# Idempotency
+# ---------------------------------------------------------------------------
+
+def check_idempotency(
+    db: Session,
+    key: str,
+    endpoint: str,
+    user_id: str,
+    company_id: str,
+    request_body: dict,
+) -> IdempotencyKey | None:
+    """Vérifie si une clé d'idempotence a déjà été utilisée.
+
+    Retourne l'entrée existante si la requête est identique, None sinon.
+    """
+    request_hash = hashlib.sha256(
+        json.dumps(request_body, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    existing = db.get(IdempotencyKey, key)
+    if existing is None:
+        return None
+
+    now = datetime.now(timezone.utc)
+    if existing.expires_at.replace(tzinfo=timezone.utc) < now:
+        db.delete(existing)
+        db.commit()
+        return None
+
+    if existing.endpoint != endpoint or existing.request_hash != request_hash:
+        raise AppError(
+            "IDEMPOTENCY_CONFLICT",
+            "Clé d'idempotence utilisée avec une requête différente.",
+            status_code=409,
+        )
+
+    return existing
+
+
+def store_idempotency(
+    db: Session,
+    key: str,
+    endpoint: str,
+    user_id: str,
+    company_id: str,
+    request_body: dict,
+    response_status: int,
+    response_body: dict,
+) -> None:
+    """Stocke le résultat d'une opération pour idempotence."""
+    request_hash = hashlib.sha256(
+        json.dumps(request_body, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=IDEMPOTENCY_TTL_HOURS)
+
+    entry = IdempotencyKey(
+        key=key,
+        endpoint=endpoint,
+        user_id=user_id,
+        company_id=company_id,
+        request_hash=request_hash,
+        response_status=response_status,
+        response_body=json.dumps(response_body, ensure_ascii=False),
+        created_at=datetime.now(timezone.utc),
+        expires_at=expires_at,
+    )
+    db.add(entry)
+    db.commit()
