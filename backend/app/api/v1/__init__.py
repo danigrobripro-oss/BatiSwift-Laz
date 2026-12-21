@@ -17,6 +17,7 @@ from app.api.v1 import (
     purchases,
     quotes,
     search,
+    sso,
     sync,
 )
 
@@ -38,3 +39,4 @@ api_router.include_router(documents.router)
 api_router.include_router(collaboration.router)
 api_router.include_router(sync.router)
 api_router.include_router(pro_integration.router)
+api_router.include_router(sso.router)

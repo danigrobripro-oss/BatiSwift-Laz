@@ -13,7 +13,7 @@ import {
   formatRelativeTime,
 } from '../core/i18n.js';
 import { icon } from '../core/icons.js';
-import { getApiStatus, setApiBaseUrl, checkApiHealth } from '../core/api.js';
+import { getApiStatus, setApiBaseUrl, checkApiHealth, api } from '../core/api.js';
 import {
   getState,
   getSyncQueue,
@@ -38,10 +38,153 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
     { id: 'i18n', label: 'International' },
     { id: 'templates', label: 'Modèles documents' },
     { id: 'backend', label: 'Backend & sécurité' },
+    { id: 'pro', label: 'BâtiSwift Pro' },
     { id: 'sync', label: 'Sync & hors ligne' },
     { id: 'subscription', label: 'Abonnement Laz' },
     { id: 'audit', label: 'Journal d’audit' },
   ];
+
+  // Panneau « Connexion BâtiSwift Pro » : scopes, autorisation, accès actifs.
+  const loadProPanel = async (container) => {
+    const authorizeZone = container.querySelector('#proAuthorizeZone');
+    const statusZone = container.querySelector('#proStatusZone');
+    if (!authorizeZone || !statusZone) return;
+
+    const apiStatus = getApiStatus();
+    if (!apiStatus.configured || !apiStatus.authenticated) {
+      authorizeZone.innerHTML = panel(
+        'Autoriser BâtiSwift Pro',
+        'Connexion backend requise',
+        '<p class="muted-copy">Connectez Laz à un backend FastAPI et authentifiez-vous (onglet Backend & sécurité) pour gérer l’intégration Pro.</p>'
+      );
+      statusZone.innerHTML = '';
+      return;
+    }
+
+    let config = {};
+    let caps = null;
+    let status = null;
+    try {
+      config = await api.auth.config();
+    } catch {
+      // Configuration publique optionnelle : le code sera affiché à saisir manuellement.
+    }
+    try {
+      caps = await api.pro.capabilities();
+    } catch (err) {
+      authorizeZone.innerHTML = panel('BâtiSwift Pro', 'Indisponible', `<p class="muted-copy">${esc(err.message)}</p>`);
+      statusZone.innerHTML = '';
+      return;
+    }
+    try {
+      status = await api.pro.status();
+    } catch {
+      // Liste des accès inactive si le endpoint est indisponible.
+    }
+
+    const proClientId = config.pro_client_id || caps.pro_client_id || 'batiswift-pro';
+    const readScopes = caps.available_read_scopes || [];
+    const writeScopes = caps.available_write_scopes || [];
+    const scopeChecks = (scopes) =>
+      scopes.map((s) => `<label class="inline-chk"><input type="checkbox" data-pro-scope="${esc(s)}"> ${esc(s)}</label>`).join('');
+
+    authorizeZone.innerHTML = panel(
+      'Autoriser BâtiSwift Pro',
+      'Choisissez les scopes accordés. Les scopes d’écriture exigent votre rôle owner/admin.',
+      `<div class="laz-form-stack">
+        <div><strong>Lecture</strong><div>${scopeChecks(readScopes) || '<span class="muted-copy">Aucun scope de lecture.</span>'}</div></div>
+        <div><strong>Écriture</strong><div>${scopeChecks(writeScopes) || '<span class="muted-copy">Aucun scope d’écriture.</span>'}</div></div>
+        <div class="form-actions">
+          <button type="button" class="button button-primary" id="proAuthorizeBtn">${icon('link', 14)} Autoriser Pro</button>
+        </div>
+        <div id="proAuthResult"></div>
+      </div>`
+    );
+
+    authorizeZone.querySelector('#proAuthorizeBtn')?.addEventListener('click', async () => {
+      const scopes = [...authorizeZone.querySelectorAll('[data-pro-scope]:checked')].map((c) => c.dataset.proScope);
+      const resultZone = authorizeZone.querySelector('#proAuthResult');
+      try {
+        const res = await api.pro.authorize({ pro_client_id: proClientId, scopes });
+        const code = res.authorization_code;
+        const companyId = res.company_id;
+        let linkHtml;
+        if (config.pro_app_url) {
+          const deepLink = `${config.pro_app_url}?laz_auth_code=${encodeURIComponent(code)}&laz_company_id=${encodeURIComponent(companyId)}`;
+          linkHtml = `<p><a class="button button-primary" href="${esc(deepLink)}" target="_blank" rel="noopener">${icon('link', 14)} Ouvrir BâtiSwift Pro</a></p>`;
+        } else {
+          linkHtml = '<p class="muted-copy">URL de l’application Pro non configurée (PRO_APP_URL) : saisissez ce code manuellement dans Pro.</p>';
+        }
+        resultZone.innerHTML = `
+          <div class="notice-box">
+            <strong>Code d’autorisation temporaire (10 min, usage unique)</strong>
+            <p><code style="font-size:1.05em; word-break:break-all;">${esc(code)}</code></p>
+            ${linkHtml}
+            <p class="muted-copy">Scopes accordés : ${esc((res.scopes || []).join(', ') || 'dashboard:read')}</p>
+          </div>`;
+        showToast('Autorisation Pro créée. Transmettez le code à Pro.');
+      } catch (err) {
+        resultZone.innerHTML = `<div class="alert-card alert-warning"><strong>Autorisation refusée</strong><p>${esc(err.message)}</p></div>`;
+        showToast(err.message, 'error');
+      }
+    });
+
+    const activeTokens = (status?.delegated_tokens || []).filter((t) => !t.revoked);
+    const hasAnyAccess = activeTokens.length > 0 || (status?.authorizations || []).some((a) => a.status === 'active');
+    const formatExpiry = (iso) => {
+      const d = iso ? new Date(iso) : null;
+      return d && !Number.isNaN(d.getTime()) ? d.toLocaleString('fr-FR') : '—';
+    };
+    statusZone.innerHTML = panel(
+      'Accès Pro actifs',
+      `${activeTokens.length} jeton(s) délégué(s) actif(s) — révocation immédiate.`,
+      activeTokens.length
+        ? dataTable(
+            ['Client Pro', 'Scopes', 'Expire le', ''],
+            activeTokens.map((t) => `<tr>
+              <td>${esc(t.pro_client_id)}</td>
+              <td>${esc((t.scopes || []).join(', '))}</td>
+              <td>${esc(formatExpiry(t.expires_at))}</td>
+              <td><button type="button" class="button button-secondary" data-revoke-token="${esc(t.id)}">Révoquer</button></td>
+            </tr>`),
+            'Aucun accès Pro actif.'
+          )
+        : '<p class="muted-copy">Aucun jeton délégué actif.</p>',
+      ''
+    ) + (hasAnyAccess
+      ? `<div class="form-actions"><button type="button" class="button button-secondary" id="proRevokeAllBtn">Révoquer tous les accès Pro</button></div>`
+      : '');
+
+    statusZone.querySelectorAll('[data-revoke-token]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        try {
+          await api.pro.revoke({ token_id: b.dataset.revokeToken });
+          showToast('Jeton Pro révoqué.');
+          loadProPanel(container);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
+    statusZone.querySelector('#proRevokeAllBtn')?.addEventListener('click', () => {
+      confirmDialog({
+        title: 'Révoquer tous les accès Pro ?',
+        message: 'Tous les jetons délégués et autorisations Pro de cette entreprise seront révoqués immédiatement.',
+        confirmLabel: 'Révoquer',
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await api.pro.revoke({ revoke_all: true });
+            showToast('Tous les accès Pro ont été révoqués.');
+            loadProPanel(container);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        },
+      });
+    });
+  };
 
   const draw = () => {
     const state = getState();
@@ -179,6 +322,15 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
           </div>`
         )}
       `;
+    } else if (tab === 'pro') {
+      body = `
+        <div class="notice-box">
+          <strong>Connexion BâtiSwift Pro</strong>
+          <p>Laz reste 100 % autonome : Pro accède aux données via un jeton délégué à scopes limités, expiration 1 h, révocable à tout moment. Aucun secret n’est affiché dans cette interface.</p>
+        </div>
+        <div id="proAuthorizeZone"><p class="muted-copy">Chargement…</p></div>
+        <div id="proStatusZone"></div>
+      `;
     } else if (tab === 'sync') {
       body = `
         ${panel(
@@ -243,6 +395,10 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
         draw();
       });
     });
+
+    if (tab === 'pro') {
+      loadProPanel(container);
+    }
 
     container.querySelector('#companyForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();

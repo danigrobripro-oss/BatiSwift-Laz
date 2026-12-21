@@ -12,6 +12,9 @@ class ContactBase(BaseModel):
     phone: str = Field(default="", max_length=64)
     address: str = Field(default="", max_length=500)
     notes: str = Field(default="", max_length=4000)
+    # Lot E : champs d'origine (synchro Marketplace→Laz)
+    source: str | None = Field(default=None, max_length=64)
+    marketplace_lead_id: str | None = Field(default=None, max_length=64)
 
 
 class ContactCreate(ContactBase):
@@ -26,6 +29,8 @@ class ContactUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=64)
     address: str | None = Field(default=None, max_length=500)
     notes: str | None = Field(default=None, max_length=4000)
+    source: str | None = Field(default=None, max_length=64)
+    marketplace_lead_id: str | None = Field(default=None, max_length=64)
 
 
 class ContactRead(ContactBase):

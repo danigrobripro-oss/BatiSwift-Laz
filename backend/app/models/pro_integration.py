@@ -76,3 +76,32 @@ class IdempotencyKey(Base):
     response_body: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class MarketplaceLeadLink(Base, TimestampMixin):
+    """Lien lead Marketplace ↔ contact Laz (lot E).
+
+    Garantit l'idempotence de la synchro Marketplace→Laz : pour un même
+    lead (marketplace_lead_id) et une même entreprise (company_id), un seul
+    contact Laz est créé. Une seconde synchro MET À JOUR le contact existant
+    au lieu de créer un doublon.
+    """
+
+    __tablename__ = "marketplace_lead_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "marketplace_lead_id",
+            name="uq_marketplace_lead_link_company_lead",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: generate_id("mll"))
+    company_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("companies.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    marketplace_lead_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    contact_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("contacts.id", ondelete="CASCADE"), nullable=False
+    )
+    payload_hash: Mapped[str] = mapped_column(String(128), nullable=False)

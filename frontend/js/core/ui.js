@@ -103,7 +103,7 @@ export function accessDeniedState(moduleLabel) {
   `;
 }
 
-export function openModal({ title, eyebrow: _eyebrow = 'ACTION', bodyHtml, footerHtml = '', size = 'md', onMount }) {
+export function openModal({ title, eyebrow: _eyebrow = 'ACTION', bodyHtml, footerHtml = '', size = 'md', onMount, dismissible = true }) {
   closeModal();
   const backdrop = document.createElement('div');
   backdrop.className = 'laz-form-backdrop';
@@ -114,7 +114,7 @@ export function openModal({ title, eyebrow: _eyebrow = 'ACTION', bodyHtml, foote
         <div>
           <h2>${esc(title)}</h2>
         </div>
-        <button type="button" class="icon-button" data-modal-close aria-label="Fermer">${icon('close', 18)}</button>
+        ${dismissible ? `<button type="button" class="icon-button" data-modal-close aria-label="Fermer">${icon('close', 18)}</button>` : ''}
       </div>
       <div class="laz-modal-body">${bodyHtml}</div>
       ${footerHtml ? `<div class="laz-modal-footer">${footerHtml}</div>` : ''}
@@ -123,6 +123,7 @@ export function openModal({ title, eyebrow: _eyebrow = 'ACTION', bodyHtml, foote
   document.body.appendChild(backdrop);
 
   backdrop.addEventListener('click', (e) => {
+    if (!dismissible) return;
     if (e.target === backdrop || e.target.closest('[data-modal-close]')) {
       closeModal();
     }

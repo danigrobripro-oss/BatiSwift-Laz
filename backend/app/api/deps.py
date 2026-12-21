@@ -100,15 +100,17 @@ def _try_pro_delegated_token(credentials: str, db: Session) -> AuthContext | Non
     )
 
 
-def get_auth_context(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    db: Session = Depends(get_db),
-) -> AuthContext:
-    if credentials is None or not credentials.credentials:
-        raise AppError("UNAUTHORIZED", "Authentification requise.", status_code=status.HTTP_401_UNAUTHORIZED)
+def resolve_bearer_context(raw_token: str, db: Session) -> AuthContext | None:
+    """Résout le contexte d'authentification d'un jeton Bearer brut.
 
-    raw_token = credentials.credentials
+    Essaie le JWT utilisateur standard puis le jeton délégué Pro opaque
+    (hash en base). Retourne None si le jeton ne peut pas être résolu :
+    la route protégée renverra alors 401 (échec fermé conservé).
 
+    Utilisé par le middleware d'idempotence (app.main) pour scoper la clé
+    d'idempotence par utilisateur et entreprise, y compris pour les jetons
+    délégués Pro qui ne sont pas des JWT.
+    """
     # 1. Essayer comme JWT utilisateur standard
     try:
         payload = decode_access_token(raw_token)
@@ -121,13 +123,22 @@ def get_auth_context(
 
     # 2. Essayer comme jeton délégué Pro
     try:
-        ctx = _try_pro_delegated_token(raw_token, db)
-        if ctx is not None:
-            return ctx
+        return _try_pro_delegated_token(raw_token, db)
     except Exception:
-        pass
+        return None
 
-    raise AppError("INVALID_TOKEN", "Session expirée ou jeton invalide.", status_code=status.HTTP_401_UNAUTHORIZED)
+
+def get_auth_context(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    db: Session = Depends(get_db),
+) -> AuthContext:
+    if credentials is None or not credentials.credentials:
+        raise AppError("UNAUTHORIZED", "Authentification requise.", status_code=status.HTTP_401_UNAUTHORIZED)
+
+    ctx = resolve_bearer_context(credentials.credentials, db)
+    if ctx is None:
+        raise AppError("INVALID_TOKEN", "Session expirée ou jeton invalide.", status_code=status.HTTP_401_UNAUTHORIZED)
+    return ctx
 
 
 # Mapping scopes Pro -> permissions Laz
@@ -148,6 +159,10 @@ PRO_SCOPE_TO_PERMISSIONS: dict[str, set[str]] = {
     "contacts:read": {"view"},
     "contacts:write": {"create", "edit"},
     "finance:read": {"view"},
+    # finance:write couvre la création ET la modification de dépense
+    # (POST /expenses exige finance:create, PATCH /expenses/{id} finance:edit),
+    # comme les autres scopes :write du mapping.
+    "finance:write": {"create", "edit"},
     "dashboard:read": {"view"},
 }
 
@@ -169,6 +184,7 @@ PRO_SCOPE_TO_MODULE: dict[str, str] = {
     "contacts:read": "contacts",
     "contacts:write": "contacts",
     "finance:read": "finance",
+    "finance:write": "finance",
     "dashboard:read": "dashboard",
 }
 

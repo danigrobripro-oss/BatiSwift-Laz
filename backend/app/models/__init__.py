@@ -10,6 +10,7 @@ from app.models.pro_integration import (
     ProAuthorizationCode,
     ProDelegatedToken,
     IdempotencyKey,
+    MarketplaceLeadLink,
 )
 
 __all__ = [
@@ -43,4 +44,5 @@ __all__ = [
     "ProAuthorizationCode",
     "ProDelegatedToken",
     "IdempotencyKey",
+    "MarketplaceLeadLink",
 ]

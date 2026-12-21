@@ -39,7 +39,7 @@ AVAILABLE_READ_SCOPES = [
     "dashboard:read",
 ]
 
-# Scopes d'écriture (nécessitent validation utilisateur)
+# Scopes d'écriture (nécessitent validation utilisateur owner/admin)
 AVAILABLE_WRITE_SCOPES = [
     "projects:write",
     "quotes:write",
@@ -48,6 +48,7 @@ AVAILABLE_WRITE_SCOPES = [
     "tasks:write",
     "documents:write",
     "contacts:write",
+    "finance:write",
 ]
 
 ALL_SCOPES = AVAILABLE_READ_SCOPES + AVAILABLE_WRITE_SCOPES
@@ -91,6 +92,7 @@ class TokenRequest(BaseModel):
 
 class RevokeRequest(BaseModel):
     token_hash: str | None = None
+    token_id: str | None = None
     revoke_all: bool = False
 
 
@@ -135,10 +137,21 @@ def authorize_pro(
             status_code=403,
         )
 
-    # Valider les scopes demandés
-    requested_scopes = [s for s in payload.scopes if s in ALL_SCOPES]
+    # Valider les scopes demandés : tout scope inconnu est refusé (400),
+    # jamais filtré silencieusement. Une demande vide accorde le défaut
+    # minimal (dashboard:read uniquement) — principe de moindre privilège,
+    # jamais tous les scopes read d'un coup.
+    requested_scopes = list(dict.fromkeys(payload.scopes))
+    unknown_scopes = [s for s in requested_scopes if s not in ALL_SCOPES]
+    if unknown_scopes:
+        raise AppError(
+            "INVALID_SCOPE",
+            f"Scope(s) inconnu(s) : {', '.join(unknown_scopes)}. "
+            f"Scopes disponibles : {', '.join(ALL_SCOPES)}.",
+            status_code=400,
+        )
     if not requested_scopes:
-        requested_scopes = AVAILABLE_READ_SCOPES.copy()
+        requested_scopes = ["dashboard:read"]
 
     # Générer un code d'autorisation à usage unique
     raw_code = secrets.token_urlsafe(32)
@@ -168,6 +181,7 @@ def authorize_pro(
         "expires_at": expires_at.isoformat(),
         "scopes": requested_scopes,
         "pro_client_id": payload.pro_client_id,
+        "company_id": ctx.company.id,
     }
 
 
@@ -181,9 +195,17 @@ def exchange_token(
     Le client_secret doit correspondre à la configuration Pro.
     """
     settings = get_settings()
-    expected_secret = getattr(settings, "pro_client_secret", None) or "dev-pro-secret-change-in-prod"
+    # Aucun secret codé en dur : si PRO_CLIENT_SECRET est absent/vide, l'échange est
+    # refusé (503) au lieu d'accepter un secret de développement connu publiquement.
+    expected_secret = getattr(settings, "pro_client_secret", None) or ""
+    if not expected_secret:
+        raise AppError(
+            "PRO_NOT_CONFIGURED",
+            "Intégration Pro non configurée côté serveur (PRO_CLIENT_SECRET absent).",
+            status_code=503,
+        )
 
-    if payload.client_secret != expected_secret:
+    if not secrets.compare_digest(payload.client_secret, expected_secret):
         raise AppError("INVALID_CLIENT", "Client secret invalide.", status_code=401)
 
     code_hash = _hash_token(payload.code)
@@ -301,6 +323,21 @@ def revoke_pro(
         db.commit()
         return {"revoked": len(auths), "revoke_all": True}
 
+    if payload.token_id:
+        # Révocation par identifiant de jeton (interface Laz) : le jeton brut
+        # n'est jamais connu de Laz, seul son identifiant interne est exposé.
+        token = db.scalar(
+            select(ProDelegatedToken).where(
+                ProDelegatedToken.id == payload.token_id,
+                ProDelegatedToken.company_id == ctx.company.id,
+            )
+        )
+        if token is None or token.revoked:
+            raise AppError("NOT_FOUND", "Jeton introuvable.", status_code=404)
+        token.revoked = True
+        db.commit()
+        return {"revoked": 1, "token_id": token.id}
+
     if payload.token_hash:
         token_hash = _hash_token(payload.token_hash)
         token = db.scalar(
@@ -326,6 +363,11 @@ def pro_status(ctx: AuthContext = Depends(get_auth_context), db: Session = Depen
             ProAuthorization.company_id == ctx.company.id,
         )
     ).all()
+    tokens = db.scalars(
+        select(ProDelegatedToken)
+        .where(ProDelegatedToken.company_id == ctx.company.id)
+        .order_by(ProDelegatedToken.created_at.desc())
+    ).all()
     return {
         "company_id": ctx.company.id,
         "authorizations": [
@@ -338,6 +380,19 @@ def pro_status(ctx: AuthContext = Depends(get_auth_context), db: Session = Depen
                 "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
             }
             for a in auths
+        ],
+        # Jetons délégués émis à Pro : identifiants internes uniquement.
+        # Aucun hash ni jeton brut n'est jamais exposé (aucun secret).
+        "delegated_tokens": [
+            {
+                "id": t.id,
+                "pro_client_id": t.pro_client_id,
+                "scopes": _json_list(t.scopes),
+                "revoked": t.revoked,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+                "expires_at": t.expires_at.isoformat() if t.expires_at else None,
+            }
+            for t in tokens
         ],
     }
 
