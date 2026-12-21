@@ -15,6 +15,8 @@ import {
   visibleProjects,
   markAllNotificationsRead,
   markNotificationRead,
+  resetInMemoryState,
+  switchSession,
   ROLE_LABELS,
 } from './core/store.js';
 import { initPWA, triggerInstall } from './core/pwa.js';
@@ -33,7 +35,7 @@ import { renderDocuments } from './views/documents.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderSettings } from './views/settings.js';
 import { renderHelp } from './views/help.js';
-import { openAuthModal } from './views/auth.js';
+import { consumeSsoRedirect, openAuthModal } from './views/auth.js';
 
 const PAGE_LABELS = {
   dashboard: "Vue d'ensemble",
@@ -366,9 +368,64 @@ async function bootstrap() {
 
   if (getApiStatus().configured) {
     checkApiHealth()
-      .then(() => {
-        if (!getApiStatus().authenticated) return undefined;
-        return hydrateRemoteWorkspace().then(() => syncPendingOperations());
+      .then(async () => {
+        const status = getApiStatus();
+        if (!status.reachable) return undefined; // Dev local-preview : comportement inchangé.
+
+        // Configuration publique (Tâche 3) : l'aperçu local « local-preview » (session
+        // owner par défaut sans authentification) n'est autorisé qu'hors production.
+        // En cas d'échec de lecture de la configuration, on refuse le local-preview
+        // (fail closed).
+        let allowLocalPreview = true;
+        try {
+          const publicConfig = await api.auth.config();
+          allowLocalPreview = publicConfig.allow_local_preview !== false;
+        } catch {
+          allowLocalPreview = false;
+        }
+
+        if (!status.authenticated) {
+          // Réouverture silencieuse de session via le cookie de refresh httpOnly.
+          // La session réouverte est alignée sur la session persistée (isolation) :
+          // si le cookie appartient à un autre compte, on bascule vers SA session.
+          try {
+            const refreshed = await api.auth.refresh();
+            setAccessToken(refreshed.access_token);
+            const companyId = refreshed.active_membership?.company_id;
+            const userId = refreshed.user?.id;
+            if (companyId && userId) {
+              await switchSession({
+                companyId,
+                userId,
+                name: refreshed.user?.full_name,
+                email: refreshed.user?.email,
+                role: refreshed.active_membership?.role,
+              });
+            }
+          } catch {
+            setAccessToken(null);
+          }
+        }
+
+        // Retour du callback SSO OIDC (?sso=...) : la session a été réouverte
+        // silencieusement ci-dessus via le cookie de refresh posé par le callback.
+        consumeSsoRedirect();
+
+        if (!getApiStatus().authenticated && !allowLocalPreview) {
+          // Production sans session authentifiable : pas de session owner par défaut.
+          // L'état affiché est réinitialisé en mémoire (IndexedDB intact, aucune donnée
+          // supprimée) et l'écran de connexion est forcé.
+          resetInMemoryState();
+          updateChrome();
+          openAuthModal(() => updateChrome(), { required: true });
+          return undefined;
+        }
+
+        if (getApiStatus().authenticated) {
+          await hydrateRemoteWorkspace();
+          await syncPendingOperations();
+        }
+        return undefined;
       })
       .catch(() => {});
   }

@@ -294,7 +294,9 @@ export const api = {
     refresh: () => api.post('/api/v1/auth/refresh'),
     logout: () => api.post('/api/v1/auth/logout'),
     me: () => api.get('/api/v1/auth/me'),
+    config: () => api.get('/api/v1/auth/config'),
     ssoStatus: () => api.get('/api/v1/auth/sso-status'),
+    ssoLinkConfirm: (token) => api.post('/api/v1/auth/sso/link/confirm', { token }),
   },
 
   // Company & Workspace
@@ -426,6 +428,13 @@ export const api = {
 
   auditLogs: (limit = 100) => api.get('/api/v1/audit-logs', { limit }),
 
+  // Intégration BâtiSwift Pro
+  pro: {
+    capabilities: () => api.get('/api/v1/integrations/pro/capabilities'),
+    authorize: (data) => api.post('/api/v1/integrations/pro/authorize', data),
+    status: () => api.get('/api/v1/integrations/pro/status'),
+    revoke: (data) => api.post('/api/v1/integrations/pro/revoke', data),
+  },
   proCapabilities: () => api.get('/api/v1/integrations/pro/capabilities'),
 
   // Sync

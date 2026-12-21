@@ -20,3 +20,6 @@ class Contact(Base, TenantMixin, TimestampMixin):
     phone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     address: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # Lot E : champs d'origine pour la synchro Marketplace→Laz
+    source: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True)
+    marketplace_lead_id: Mapped[str | None] = mapped_column(String(64), default=None, nullable=True, index=True)

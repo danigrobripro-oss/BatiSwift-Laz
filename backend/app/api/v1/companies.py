@@ -4,7 +4,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthContext, get_auth_context, require_permission
@@ -23,8 +23,33 @@ from app.schemas.company import (
     RolePermissionsUpdate,
 )
 from app.services.audit import log_audit
+from app.services.entitlements import ensure_member_capacity
 
 router = APIRouter(prefix="/companies", tags=["Entreprise & Équipe"])
+
+
+def _find_pending_invitation(db: Session, company_id: str, email: str) -> Invitation | None:
+    """Invitation « pending » non expirée pour cet e-mail dans l'entreprise, le cas échéant.
+
+    Utilisée à l'activation d'un membre : si une invitation pending existe pour
+    le MÊME e-mail, la place est déjà réservée et l'activation la convertit
+    (statut « accepted ») au lieu de consommer une place nouvelle — pas de
+    double comptage invitation + membre actif.
+    """
+    if not email:
+        return None
+    now = datetime.now(timezone.utc)
+    candidates = db.scalars(
+        select(Invitation).where(
+            Invitation.company_id == company_id,
+            Invitation.status == "pending",
+            func.lower(Invitation.email) == email.strip().lower(),
+        )
+    ).all()
+    for invitation in candidates:
+        if invitation.expires_at.replace(tzinfo=timezone.utc) > now:
+            return invitation
+    return None
 
 
 @router.get("/current", response_model=CompanyRead)
@@ -91,10 +116,25 @@ def update_member(
         membership.role = payload.role
     if payload.hourly_rate is not None:
         membership.hourly_rate = payload.hourly_rate
+    user = db.get(User, membership.user_id)
+
     if payload.is_active is not None:
+        if payload.is_active and not membership.is_active:
+            # Activation effective d'un membre : consomme une place de l'offre.
+            # Si une invitation « pending » non expirée existe pour le MÊME
+            # e-mail, la place est DÉJÀ réservée : l'activation la convertit
+            # (statut « accepted ») dans la MÊME transaction, sans consommer
+            # de place nouvelle ni double comptage (invitation + membre actif).
+            pending_invitation = _find_pending_invitation(db, ctx.company.id, user.email if user else "")
+            ensure_member_capacity(
+                db,
+                ctx.company.id,
+                additional_seats=0 if pending_invitation is not None else 1,
+            )
+            if pending_invitation is not None:
+                pending_invitation.status = "accepted"
         membership.is_active = payload.is_active
 
-    user = db.get(User, membership.user_id)
     log_audit(db, ctx.company.id, ctx.user.id, ctx.user.full_name, "member.update", f"Modification collaborateur {user.full_name if user else member_id}")
     db.commit()
     db.refresh(membership)
@@ -128,6 +168,8 @@ def create_invitation(
     ctx: AuthContext = Depends(require_permission("settings", "admin")),
     db: Session = Depends(get_db),
 ) -> InvitationRead:
+    # La création d'invitation réserve une place : contrôle de la limite de l'offre.
+    ensure_member_capacity(db, ctx.company.id)
     raw_token = secrets.token_urlsafe(32)
     invitation = Invitation(
         company_id=ctx.company.id,

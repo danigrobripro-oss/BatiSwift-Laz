@@ -41,7 +41,9 @@ def _set_refresh_cookie(response: Response, raw_token: str) -> None:
         key=REFRESH_COOKIE_NAME,
         value=raw_token,
         httponly=True,
-        secure=settings.cookie_secure,
+        # Invariant de sécurité : un cookie de refresh jamais non Secure en production,
+        # même si la validation de configuration au démarrage a été contournée.
+        secure=settings.cookie_secure or settings.is_production,
         samesite="lax",
         max_age=settings.refresh_token_expire_days * 86400,
         path=f"{settings.api_v1_prefix}/auth",
@@ -258,14 +260,47 @@ def get_me(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(g
     )
 
 
+@router.get("/config")
+def public_config() -> dict[str, object]:
+    """Configuration publique de l'application (aucune donnée sensible).
+
+    Indique notamment si l'aperçu local « local-preview » (session owner par défaut
+    sans authentification) est autorisé : false en production. Le frontend s'en sert
+    pour afficher l'écran de connexion au lieu de démarrer une session locale.
+    """
+    settings = get_settings()
+    return {
+        "allow_local_preview": not settings.is_production,
+        "app_env": settings.app_env,
+        # Configuration publique de l'intégration BâtiSwift Pro (identifiants
+        # non secrets) pour le lien profond de connexion depuis les Paramètres Laz.
+        "pro_client_id": settings.pro_client_id,
+        "pro_app_url": settings.pro_app_url or None,
+    }
+
+
 @router.get("/sso-status")
 def sso_status() -> dict[str, object]:
-    """Point d'information transparent : aucun fournisseur SSO simulé."""
+    """État réel du raccordement SSO OIDC BâtiSwift (configuration par env uniquement).
+
+    enabled:true seulement si SSO_ENABLED=true ET la configuration OIDC est
+    complète (issuer, client_id, client_secret, redirect_uri). Aucun fournisseur
+    n'est simulé : sans configuration réelle, la réponse reste enabled:false.
+    """
+    settings = get_settings()
+    if not settings.sso_active:
+        return {
+            "enabled": False,
+            "provider": None,
+            "message": (
+                "Le SSO OIDC BâtiSwift n'est pas configuré (SSO_ENABLED et OIDC_ISSUER, "
+                "OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI requis). "
+                "Utilisez l'authentification JWT locale (e-mail / mot de passe)."
+            ),
+        }
     return {
-        "enabled": False,
-        "provider": None,
-        "message": (
-            "Le contrat d'identité SSO de l'écosystème BâtiSwift n'est pas encore raccordé. "
-            "Utilisez l'authentification JWT locale (e-mail / mot de passe)."
-        ),
+        "enabled": True,
+        "provider": "batiswift-oidc",
+        "issuer": settings.oidc_issuer,
+        "message": "Connexion possible avec votre compte BâtiSwift central.",
     }

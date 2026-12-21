@@ -13,7 +13,7 @@
 
 import { uid, roundMoney, toNumber } from './security.js';
 import { setLocalePrefs } from './i18n.js';
-import { api, getApiStatus } from './api.js';
+import { api, getApiStatus, setAccessToken } from './api.js';
 import {
   applyRemoteMutation,
   fetchRemoteEntity,
@@ -33,7 +33,12 @@ const IDB_NAME = 'batiswift_laz_offline';
 const IDB_VERSION = 1;
 const IDB_STORE_STATE = 'workspace_state';
 const IDB_STORE_QUEUE = 'sync_queue';
+// Ancienne clé unique (avant isolation par session) — conservée uniquement pour la migration.
 const STATE_KEY = 'current';
+// Pointeur vers la clé de workspace_state de la session courante (non sensible).
+const SESSION_POINTER_KEY = 'session_current';
+// Clé unique réservée à l'aperçu local non authentifié (mode dev / local-preview).
+const LOCAL_PREVIEW_SESSION_KEY = 'local-preview';
 
 // ---------- RBAC Matrix (miroir de backend/app/core/permissions.py) ----------
 export const ROLE_LABELS = {
@@ -613,16 +618,79 @@ let state = createEmptyState();
 let syncQueue = [];
 const listeners = new Set();
 
+// Clé de session courante : l'état persisté et la file de sync ne sont accessibles
+// que pour cette session (isolation par entreprise:utilisateur, voir ci-dessous).
+let currentSessionKey = LOCAL_PREVIEW_SESSION_KEY;
+
+export function getSessionKey() {
+  return currentSessionKey;
+}
+
+function deriveSessionKey(session) {
+  // Seule une session authentifiée (jeton en mémoire) est isolée par entreprise:utilisateur.
+  // L'aperçu local non authentifié reste sous une clé unique dédiée.
+  if (session?.authenticated && session?.companyId && session?.userId) {
+    return `${session.companyId}:${session.userId}`;
+  }
+  return LOCAL_PREVIEW_SESSION_KEY;
+}
+
+async function loadSessionQueue(key) {
+  const allOps = await idbGetAll(IDB_STORE_QUEUE);
+  // Les opérations sans sessionKey (avant isolation) sont rattachées à l'aperçu local.
+  return normalizeSyncQueue(allOps.filter((op) => (op.sessionKey || LOCAL_PREVIEW_SESSION_KEY) === key));
+}
+
+async function setSessionPointer(key, extra = {}) {
+  await idbSet(IDB_STORE_STATE, { key, ...extra }, SESSION_POINTER_KEY);
+}
+
 export async function initStore() {
-  const saved = await idbGet(IDB_STORE_STATE, STATE_KEY);
+  const pointer = await idbGet(IDB_STORE_STATE, SESSION_POINTER_KEY);
+  let saved = null;
+  if (pointer?.key) {
+    currentSessionKey = pointer.key;
+    saved = await idbGet(IDB_STORE_STATE, currentSessionKey);
+  } else {
+    // Migration depuis l'ancienne clé unique « current » (avant isolation par session) :
+    // les données sont déplacées sous la clé dérivée de leur propre session, mais une
+    // session authentifiée n'est JAMAIS rechargée sans jeton en mémoire : le pointeur
+    // reste sur l'aperçu local et l'utilisateur se reconnecte pour retrouver ses données.
+    const legacy = await idbGet(IDB_STORE_STATE, STATE_KEY);
+    if (legacy?.session) {
+      const legacyKey = deriveSessionKey(legacy.session);
+      await idbSet(IDB_STORE_STATE, legacy, legacyKey);
+      const legacyOps = await idbGetAll(IDB_STORE_QUEUE);
+      await Promise.all(
+        legacyOps.map((op) => idbSet(IDB_STORE_QUEUE, { ...op, sessionKey: op.sessionKey || legacyKey }))
+      );
+      await idbDelete(IDB_STORE_STATE, STATE_KEY);
+      if (legacyKey === LOCAL_PREVIEW_SESSION_KEY) {
+        currentSessionKey = legacyKey;
+        saved = legacy;
+        await setSessionPointer(legacyKey);
+      }
+    }
+    if (!saved) {
+      currentSessionKey = LOCAL_PREVIEW_SESSION_KEY;
+      await setSessionPointer(currentSessionKey);
+    }
+  }
   if (saved?.meta?.isDemoData) {
     // Les anciennes previews fictives ne sont plus chargées automatiquement.
     // Elles restent dans IndexedDB jusqu'à une action utilisateur explicite.
     state = createEmptyState();
   } else if (saved && saved.company && Array.isArray(saved.projects)) {
     state = saved;
+    // Le jeton d'accès n'existe qu'en mémoire (toujours absent au démarrage) : l'indicateur
+    // « authentifié » persisté est rétrospectivement faux et ne doit pas être affiché tel quel.
+    if (state.session?.authenticated) {
+      state.session = { ...state.session, authenticated: false };
+    }
+  } else {
+    state = createEmptyState();
   }
-  syncQueue = normalizeSyncQueue(await idbGetAll(IDB_STORE_QUEUE));
+  syncQueue = await loadSessionQueue(currentSessionKey);
   await Promise.all(syncQueue.map((operation) => idbSet(IDB_STORE_QUEUE, operation)));
   setLocalePrefs(state.company?.prefs);
   emit();
@@ -680,7 +748,7 @@ export function hydrateRemoteWorkspace() {
       }
       state = next;
       restorePendingLocalOperations(pendingOperations);
-      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      await idbSet(IDB_STORE_STATE, state, currentSessionKey);
       setLocalePrefs(state.company?.prefs);
       emit();
       return { data, errors };
@@ -922,6 +990,8 @@ async function queueMutation(mutation) {
   const baseEntity = localEntity || (mutation.action === 'delete' ? mutation.payload : null);
   const op = {
     id: mutation.id || uid('op'),
+    // Rattache l'opération à la session courante pour l'isolation IndexedDB.
+    sessionKey: currentSessionKey,
     position: nextQueuePosition(syncQueue),
     localEntityId: mutation.entityId,
     entityType: mutation.entityType,
@@ -962,7 +1032,7 @@ async function persist(mutation) {
       if (syncQueue.length === 0 && Object.keys(state.meta.remoteErrors).length === 0) {
         state.meta.dataSource = 'fastapi';
       }
-      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      await idbSet(IDB_STORE_STATE, state, currentSessionKey);
       emit();
       return { remote: true };
     } catch (error) {
@@ -970,7 +1040,7 @@ async function persist(mutation) {
         // Hors ligne : conserver la modification locale et ne pas la prétendre synchronisée.
         state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}), mutation: error.message };
         await queueMutation(mutation);
-        await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+        await idbSet(IDB_STORE_STATE, state, currentSessionKey);
         emit();
         return { remote: false, queued: true, error };
       }
@@ -981,14 +1051,14 @@ async function persist(mutation) {
       if (getApiStatus().authenticated) await hydrateRemoteWorkspace();
       state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}), mutation: error.message };
       state.meta.dataSource = 'fastapi-error';
-      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      await idbSet(IDB_STORE_STATE, state, currentSessionKey);
       emit();
       throw error;
     }
   }
 
   await queueMutation(mutation);
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  await idbSet(IDB_STORE_STATE, state, currentSessionKey);
   emit();
   return { remote: false, queued: Boolean(mutation) };
 }
@@ -1175,19 +1245,12 @@ export function recalcInvoiceStatus(invoiceId) {
 // ---------- High-level mutations ----------
 export async function resetWorkspace(mode = 'empty') {
   state = mode === 'demo' ? createPreviewSampleState() : createEmptyState();
+  // Ne purge que la session courante : les files en attente d'autres sessions restent
+  // isolées dans IndexedDB et ne sont jamais supprimées par une réinitialisation locale.
+  const removedOps = syncQueue.filter((op) => (op.sessionKey || LOCAL_PREVIEW_SESSION_KEY) === currentSessionKey);
   syncQueue = [];
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
-  try {
-    const db = await openDb();
-    await new Promise((resolve) => {
-      const tx = db.transaction(IDB_STORE_QUEUE, 'readwrite');
-      tx.objectStore(IDB_STORE_QUEUE).clear();
-      tx.oncomplete = resolve;
-      tx.onerror = resolve;
-    });
-  } catch {
-    // ignore
-  }
+  await idbSet(IDB_STORE_STATE, state, currentSessionKey);
+  await Promise.all(removedOps.map((operation) => idbDelete(IDB_STORE_QUEUE, operation.id)));
   setLocalePrefs(state.company.prefs);
   emit();
 }
@@ -1950,7 +2013,7 @@ async function performSyncPendingOperations() {
       }
       rewriteQueueReferences(syncQueue, idMap);
       await idbSet(IDB_STORE_QUEUE, operation);
-      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      await idbSet(IDB_STORE_STATE, state, currentSessionKey);
       syncedCount += 1;
     } catch (error) {
       if (error?.status === 0) {
@@ -2001,7 +2064,7 @@ async function performSyncPendingOperations() {
       : 'Opérations hors ligne en attente.'),
   };
   await Promise.all(syncQueue.map((operation) => idbSet(IDB_STORE_QUEUE, operation)));
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  await idbSet(IDB_STORE_STATE, state, currentSessionKey);
   emit();
   return {
     synced: syncedCount,
@@ -2056,7 +2119,7 @@ export async function resolveConflict(conflictId, resolution) {
   state.syncConflicts = state.syncConflicts.filter((item) => item.id !== conflictId);
   addAudit('sync.conflict_resolved', `Conflit résolu (${resolution})`);
   await idbSet(IDB_STORE_QUEUE, operation);
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  await idbSet(IDB_STORE_STATE, state, currentSessionKey);
 
   const status = getApiStatus();
   if (status.configured && status.reachable && status.authenticated) {
@@ -2064,7 +2127,154 @@ export async function resolveConflict(conflictId, resolution) {
     return syncPendingOperations();
   }
   state.meta.dataSource = 'local-pending';
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  await idbSet(IDB_STORE_STATE, state, currentSessionKey);
   emit();
   return { synced: 0, conflicts: state.syncConflicts.length, deferred: syncQueue.length, reason: 'Conflit résolu localement.' };
+}
+
+// ---------- Isolation des sessions hors connexion & déconnexion ----------
+// Comportement le plus sûr retenu pour la file hors ligne (syncQueue) avant une
+// déconnexion ou un changement de compte/entreprise :
+// - on tente D'ABORD de synchroniser les opérations en attente ;
+// - si la synchronisation est impossible (hors ligne, conflit), la déconnexion est
+//   BLOQUÉE et l'utilisateur doit choisir explicitement entre « rester connecté » et
+//   « abandonner en connaissance de cause avec confirmation » ;
+// - les opérations ne sont JAMAIS supprimées silencieusement : au changement de compte,
+//   elles restent dans IndexedDB sous la clé de leur session d'origine et seront rejouées
+//   à la prochaine connexion de cette session ; au logout avec abandon explicite, elles
+//   sont purgées avec la session après confirmation de l'utilisateur.
+
+export async function prepareSessionExit() {
+  // Tente de synchroniser les opérations en attente de la session courante.
+  // Retourne le nombre d'opérations qui restent non synchronisées.
+  const pending = syncQueue.filter((op) => op.status !== 'confirmed');
+  if (pending.length === 0) return { pending: 0 };
+  const status = getApiStatus();
+  const authenticatedSession = currentSessionKey !== LOCAL_PREVIEW_SESSION_KEY && status.authenticated;
+  if (!authenticatedSession) {
+    // Aperçu local non authentifié : les opérations restent isolées dans l'espace
+    // local-preview et ne seront jamais poussées vers une entreprise réelle.
+    return { pending: 0, isolatedPreviewOps: pending.length };
+  }
+  if (status.configured && status.reachable) {
+    const result = await syncPendingOperations();
+    const remaining = syncQueue.filter((op) => op.status !== 'confirmed').length;
+    return { pending: remaining, reason: result?.reason };
+  }
+  return { pending: pending.length, reason: 'Backend injoignable (hors ligne).' };
+}
+
+export async function switchSession(identity, { abandonPending = false } = {}) {
+  // Bascule vers une session authentifiée réelle (connexion, changement de compte/entreprise).
+  // L'état et la file de sync de la session précédente ne sont JAMAIS rechargés ni mélangés :
+  // ils restent dans IndexedDB sous leur propre clé et ne sont lus qu'à la prochaine
+  // connexion de cette même session. abandonPending n'autorise aucune suppression ici :
+  // il documente seulement que l'appelant a obtenu une confirmation explicite si des
+  // opérations de l'ancienne session n'ont pas pu être synchronisées.
+  const key = `${identity.companyId}:${identity.userId}`;
+  if (key === currentSessionKey) {
+    // Même session (ex. reconnexion après écran de connexion forcé) : recharger l'état
+    // persisté et la file depuis IndexedDB, puis mettre à jour l'identité en mémoire.
+    const saved = await idbGet(IDB_STORE_STATE, key);
+    if (saved && saved.company && Array.isArray(saved.projects) && !saved.meta?.isDemoData) {
+      state = saved;
+    }
+    state.session = { ...(state.session || {}), ...identity, authenticated: true };
+    syncQueue = await loadSessionQueue(key);
+    await idbSet(IDB_STORE_STATE, state, currentSessionKey);
+    setLocalePrefs(state.company?.prefs);
+    emit();
+    return { ok: true, pending: 0 };
+  }
+
+  currentSessionKey = key;
+  const saved = await idbGet(IDB_STORE_STATE, key);
+  if (saved && saved.company && Array.isArray(saved.projects) && !saved.meta?.isDemoData) {
+    // Retour d'un utilisateur connu sur cet appareil : retrouver son espace hors connexion
+    // (les opérations en attente seront rejouées par l'hydratation distante).
+    state = saved;
+    state.session = { ...state.session, ...identity, authenticated: true };
+  } else {
+    state = createEmptyState();
+    state.session = {
+      userId: identity.userId,
+      companyId: identity.companyId,
+      name: identity.name || 'Compte',
+      email: identity.email || '',
+      role: identity.role || 'member',
+      authenticated: true,
+    };
+  }
+  syncQueue = await loadSessionQueue(key);
+  await setSessionPointer(key, {
+    companyId: identity.companyId,
+    userId: identity.userId,
+    authenticated: true,
+  });
+  setLocalePrefs(state.company?.prefs);
+  emit();
+  return { ok: true, pending: 0 };
+}
+
+export async function logoutCurrentSession({ abandonPending = false } = {}) {
+  // Déconnexion complète :
+  // 1. Révocation du refresh token côté serveur (POST /auth/logout). Les données métier
+  //    déjà synchronisées côté serveur sont CONSERVÉES (aucune suppression distante).
+  // 2. Purge du jeton d'accès en mémoire.
+  // 3. Purge locale de la session authentifiée : workspace_state sous sa clé et file de
+  //    sync de la session. Si des opérations en attente n'ont pas pu être synchronisées,
+  //    la déconnexion est bloquée ({ blocked: true }) sauf abandonPending=true, qui ne
+  //    doit être passé qu'après confirmation explicite de l'utilisateur.
+  const status = getApiStatus();
+  const pendingBefore = syncQueue.filter((op) => op.status !== 'confirmed').length;
+
+  if (pendingBefore > 0 && !abandonPending) {
+    const check = await prepareSessionExit();
+    if (check.pending > 0) {
+      return { ok: false, blocked: true, pending: check.pending, reason: check.reason };
+    }
+  }
+
+  let remoteRevoked = true;
+  if (status.configured) {
+    try {
+      await api.auth.logout();
+    } catch {
+      // Serveur injoignable : le cookie de refresh httpOnly ne peut pas être effacé en
+      // JavaScript. Le purge local est tout de même effectué et l'appelant est prévenu
+      // que la session distante restera active jusqu'à une reconnexion en ligne.
+      remoteRevoked = false;
+    }
+  }
+
+  if (currentSessionKey !== LOCAL_PREVIEW_SESSION_KEY) {
+    // Purge locale de la session authentifiée uniquement (données non synchronisées).
+    await idbDelete(IDB_STORE_STATE, currentSessionKey);
+    const sessionOps = (await idbGetAll(IDB_STORE_QUEUE)).filter((op) => op.sessionKey === currentSessionKey);
+    await Promise.all(sessionOps.map((operation) => idbDelete(IDB_STORE_QUEUE, operation.id)));
+  }
+
+  setAccessToken(null);
+  currentSessionKey = LOCAL_PREVIEW_SESSION_KEY;
+  const previewSaved = await idbGet(IDB_STORE_STATE, LOCAL_PREVIEW_SESSION_KEY);
+  if (previewSaved && !previewSaved.meta?.isDemoData && previewSaved.company && Array.isArray(previewSaved.projects)) {
+    state = previewSaved;
+    state.session = { ...state.session, authenticated: false };
+  } else {
+    state = createEmptyState();
+  }
+  syncQueue = await loadSessionQueue(LOCAL_PREVIEW_SESSION_KEY);
+  await setSessionPointer(LOCAL_PREVIEW_SESSION_KEY);
+  setLocalePrefs(state.company?.prefs);
+  emit();
+  return { ok: true, remoteRevoked };
+}
+
+export function resetInMemoryState() {
+  // Réinitialise l'état affiché SANS toucher à IndexedDB (production, écran de connexion
+  // forcé au démarrage) : aucune donnée d'une session précédente n'est affichée, mais les
+  // données persistées ne sont pas supprimées.
+  state = createEmptyState();
+  syncQueue = [];
+  emit();
 }

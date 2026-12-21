@@ -33,9 +33,50 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 26_214_400  # 25 Mo
     cookie_secure: bool = False
 
-    # Intégration BâtiSwift Pro (délégation de jetons)
+    # Intégration BâtiSwift Pro (délégation de jetons).
+    # Aucun secret n'est généré ou codé en dur : sans PRO_CLIENT_SECRET explicite,
+    # l'échange de jetons Pro est refusé (503) et le démarrage de production échoue.
     pro_client_id: str = "batiswift-pro"
-    pro_client_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    pro_client_secret: str = ""
+    # URL publique de l'application BâtiSwift Pro, utilisée pour le lien profond
+    # de connexion depuis Laz (?laz_auth_code=...&laz_company_id=...). Vide :
+    # l'interface Laz affiche le code d'autorisation à saisir manuellement dans Pro.
+    pro_app_url: str = ""
+
+    # SSO OIDC vers l'identité centrale BâtiSwift (authorization code + PKCE).
+    # Aucune valeur par défaut sensible : sans configuration explicite, le SSO reste
+    # désactivé (/auth/sso-status enabled:false) et les routes SSO répondent 503.
+    sso_enabled: bool = False
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_scopes: str = "openid email profile"
+    # URL publique de l'application frontend (cible des redirections du callback SSO).
+    app_base_url: str = "http://localhost:3000"
+
+    # Registre central des abonnements (agent-btp) : limites de places Pro/Laz.
+    # Vide : le registre n'est pas interrogé et Laz fonctionne sans limite
+    # commerciale (comportement dégradé assumé).
+    agent_btp_api_url: str = ""
+    ecosystem_api_key: str = ""
+
+    @property
+    def oidc_configured(self) -> bool:
+        return all(
+            str(v).strip()
+            for v in (
+                self.oidc_issuer,
+                self.oidc_client_id,
+                self.oidc_client_secret,
+                self.oidc_redirect_uri,
+            )
+        )
+
+    @property
+    def sso_active(self) -> bool:
+        """SSO utilisable : activé ET configuration OIDC complète."""
+        return self.sso_enabled and self.oidc_configured
 
     @field_validator("jwt_secret_key", mode="before")
     @classmethod
@@ -53,6 +94,37 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip() and o.strip() != "*"]
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() == "production"
+
+
+def validate_production_config(settings: Settings) -> list[str]:
+    """Vérifie que les secrets requis sont présents lorsque APP_ENV=production.
+
+    Retourne la liste des problèmes détectés (vide si la configuration est valide).
+    Appelée au démarrage de l'application : en production, tout problème doit faire
+    échouer le démarrage plutôt que de fonctionner avec des secrets absents ou
+    un cookie de refresh non Secure.
+    """
+    problems: list[str] = []
+    if not settings.is_production:
+        return problems
+    if not settings.jwt_secret_key or len(settings.jwt_secret_key) < 32:
+        problems.append("JWT_SECRET_KEY (obligatoire, >= 32 caractères en production)")
+    if not settings.pro_client_secret:
+        problems.append(
+            "PRO_CLIENT_SECRET (obligatoire en production pour l'échange de jetons Pro)"
+        )
+    if not settings.cookie_secure:
+        problems.append("COOKIE_SECURE doit être True en production (cookie de refresh Secure)")
+    if settings.sso_enabled and not settings.oidc_configured:
+        problems.append(
+            "SSO activé (SSO_ENABLED=true) mais configuration OIDC incomplète : "
+            "OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET et OIDC_REDIRECT_URI sont obligatoires."
+        )
+    return problems
 
 
 @lru_cache

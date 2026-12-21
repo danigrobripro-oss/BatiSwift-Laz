@@ -10,10 +10,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import IntegrityError
 
+from app.api.deps import resolve_bearer_context
 from app.api.v1 import api_router
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_production_config
 from app.core.errors import AppError
-from app.core.security import decode_access_token
 from app.db.session import SessionLocal
 from app.models.pro_integration import IdempotencyKey
 
@@ -22,6 +22,14 @@ logger = logging.getLogger("batiswift.laz")
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    if settings.is_production:
+        # En production, le démarrage échoue si les secrets requis sont absents
+        # ou si le cookie de refresh ne peut pas être Secure.
+        problems = validate_production_config(settings)
+        if problems:
+            raise RuntimeError(
+                "Configuration de production invalide, démarrage refusé : " + "; ".join(problems)
+            )
     app = FastAPI(
         title=settings.app_name,
         version="1.0.0",
@@ -71,15 +79,26 @@ def create_app() -> FastAPI:
         authorization = request.headers.get("Authorization", "")
         if not authorization.startswith("Bearer "):
             return await call_next(request)
+        raw_token = authorization[7:].strip()
+
+        # Résoudre l'identité AVANT de scoper la clé d'idempotence : le jeton
+        # peut être un JWT utilisateur OU un jeton délégué Pro opaque (non JWT).
+        # Le scoping reste user|company dans les deux cas.
+        db_ctx = SessionLocal()
         try:
-            token = decode_access_token(authorization[7:])
+            ctx = resolve_bearer_context(raw_token, db_ctx)
         except Exception:
-            # La route d'authentification reste responsable du refus du jeton.
+            ctx = None
+        finally:
+            db_ctx.close()
+        if ctx is None:
+            # Jeton illisible : la route protégée refusera l'accès (401,
+            # échec fermé conservé). Sans identité résolue, impossible de
+            # scoper la clé user|company — on ne fabrique pas d'entrée
+            # d'idempotence pour une requête qui sera de toute façon refusée.
             return await call_next(request)
-        user_id = token.get("sub")
-        company_id = token.get("cid")
-        if not user_id or not company_id:
-            return await call_next(request)
+        user_id = ctx.user.id
+        company_id = ctx.company.id
 
         body = await request.body()
         endpoint = f"{request.method} {request.url.path}?{request.url.query}"
