@@ -6,18 +6,17 @@
  *   de données sensibles d'une session à une autre.
  */
 
-const CACHE_NAME = 'batiswift-laz-shell-v2';
+const CACHE_NAME = 'batiswift-laz-shell-v5';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
   '/css/laz.css',
   '/css/laz-modules.css',
+  '/css/brand.css',
+  '/css/loading.css',
   '/assets/icon.svg',
-  '/assets/pwa-192x192.png',
-  '/assets/pwa-512x512.png',
-  '/assets/pwa-maskable-512x512.png',
-  '/assets/apple-touch-icon.png',
+  '/assets/batiswift-logo.svg',
   '/js/app.js',
   '/js/core/security.js',
   '/js/core/i18n.js',
@@ -25,6 +24,9 @@ const PRECACHE_URLS = [
   '/js/core/api.js',
   '/js/core/store.js',
   '/js/core/ui.js',
+  '/js/core/loading.js',
+  '/js/core/remote.js',
+  '/js/core/sync.js',
   '/js/core/pwa.js',
   '/js/views/dashboard.js',
   '/js/views/contacts.js',

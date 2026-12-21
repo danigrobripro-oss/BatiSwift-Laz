@@ -14,6 +14,9 @@ const CONFIG_STORAGE_KEY = 'laz_api_base_url';
 
 let accessToken = null; // strictement en mémoire
 let refreshHandler = null;
+let idempotencyKey = null;
+let idempotencyStep = 0;
+let mutationChain = Promise.resolve();
 let listeners = new Set();
 
 function readConfiguredBaseUrl() {
@@ -82,6 +85,23 @@ export function setRefreshHandler(fn) {
   refreshHandler = fn;
 }
 
+export function withIdempotencyKey(key, callback) {
+  // Les mutations multi-étapes sont sérialisées afin que la clé ne puisse pas
+  // être reçue par une autre mutation concurrente.
+  const run = mutationChain.then(() => {
+    const previous = idempotencyKey;
+    const previousStep = idempotencyStep;
+    idempotencyKey = key;
+    idempotencyStep = 0;
+    return Promise.resolve().then(callback).finally(() => {
+      idempotencyKey = previous;
+      idempotencyStep = previousStep;
+    });
+  });
+  mutationChain = run.catch(() => {});
+  return run;
+}
+
 export function isApiConfigured() {
   return Boolean(apiBaseUrl);
 }
@@ -145,6 +165,13 @@ async function rawRequest(path, options = {}, retry = true) {
     throw new ApiError('Backend FastAPI non configuré', { status: 0, code: 'API_NOT_CONFIGURED' });
   }
   const url = `${apiBaseUrl}${path.startsWith('/') ? path : `/${path}`}`;
+  const requestIdempotencyKey = options.idempotencyKey || (
+    idempotencyKey
+    && ['POST', 'PUT', 'PATCH', 'DELETE'].includes((options.method || 'GET').toUpperCase())
+    && !path.includes('/auth/')
+      ? `${idempotencyKey}:${++idempotencyStep}`
+      : null
+  );
   const headers = {
     Accept: 'application/json',
     ...(options.headers || {}),
@@ -154,6 +181,9 @@ async function rawRequest(path, options = {}, retry = true) {
   }
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
+  }
+  if (requestIdempotencyKey) {
+    headers['Idempotency-Key'] = requestIdempotencyKey;
   }
 
   let response;
@@ -179,7 +209,7 @@ async function rawRequest(path, options = {}, retry = true) {
   if (response.status === 401 && retry && typeof refreshHandler === 'function' && !path.includes('/auth/refresh')) {
     const refreshed = await refreshHandler();
     if (refreshed) {
-      return rawRequest(path, options, false);
+      return rawRequest(path, { ...options, idempotencyKey: requestIdempotencyKey }, false);
     }
   }
 
@@ -191,9 +221,13 @@ async function rawRequest(path, options = {}, retry = true) {
     : await response.text().catch(() => '');
 
   if (!response.ok) {
+    const validationMessage = Array.isArray(payload?.detail)
+      ? payload.detail.map((item) => item?.msg || String(item)).join(' · ')
+      : null;
     const message =
       payload?.error?.message ||
       payload?.detail?.message ||
+      validationMessage ||
       (typeof payload?.detail === 'string' ? payload.detail : null) ||
       `Erreur serveur (${response.status})`;
     throw new ApiError(message, {
@@ -204,6 +238,38 @@ async function rawRequest(path, options = {}, retry = true) {
   }
 
   return payload;
+}
+
+async function rawDownload(path, retry = true) {
+  if (!apiBaseUrl) throw new ApiError('Backend FastAPI non configuré', { code: 'API_NOT_CONFIGURED' });
+  const headers = { Accept: '*/*' };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  let response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      method: 'GET',
+      headers,
+      credentials: 'include',
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (error) {
+    throw new ApiError('Erreur réseau pendant le téléchargement', {
+      code: 'NETWORK_ERROR',
+      details: error?.message,
+    });
+  }
+  if (response.status === 401 && retry && typeof refreshHandler === 'function') {
+    const refreshed = await refreshHandler();
+    if (refreshed) return rawDownload(path, false);
+  }
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const message = payload?.error?.message || payload?.detail?.message
+      || (typeof payload?.detail === 'string' ? payload.detail : null)
+      || `Erreur serveur (${response.status})`;
+    throw new ApiError(message, { status: response.status, code: payload?.error?.code || 'HTTP_ERROR' });
+  }
+  return response.blob();
 }
 
 export const api = {
@@ -236,6 +302,7 @@ export const api = {
     current: () => api.get('/api/v1/companies/current'),
     update: (data) => api.patch('/api/v1/companies/current', data),
     members: () => api.get('/api/v1/companies/members'),
+    listInvitations: () => api.get('/api/v1/companies/invitations'),
     invite: (data) => api.post('/api/v1/companies/invitations', data),
     updateMember: (id, data) => api.patch(`/api/v1/companies/members/${encodeURIComponent(id)}`, data),
     roles: () => api.get('/api/v1/companies/roles'),
@@ -270,6 +337,7 @@ export const api = {
 
   invoices: {
     list: (params) => api.get('/api/v1/invoices', params),
+    get: (id) => api.get(`/api/v1/invoices/${encodeURIComponent(id)}`),
     create: (data) => api.post('/api/v1/invoices', data),
     update: (id, data) => api.patch(`/api/v1/invoices/${encodeURIComponent(id)}`, data),
     remove: (id) => api.del(`/api/v1/invoices/${encodeURIComponent(id)}`),
@@ -291,6 +359,7 @@ export const api = {
   // Projects
   projects: {
     list: (params) => api.get('/api/v1/projects', params),
+    get: (id) => api.get(`/api/v1/projects/${encodeURIComponent(id)}`),
     overview: (id) => api.get(`/api/v1/projects/${encodeURIComponent(id)}/overview`),
     profitability: (id) => api.get(`/api/v1/projects/${encodeURIComponent(id)}/profitability`),
     create: (data) => api.post('/api/v1/projects', data),
@@ -327,6 +396,7 @@ export const api = {
     removeTask: (id) => api.del(`/api/v1/tasks/${encodeURIComponent(id)}`),
     timeEntries: (params) => api.get('/api/v1/time-entries', params),
     createTimeEntry: (data) => api.post('/api/v1/time-entries', data),
+    updateTimeEntry: (id, data) => api.patch(`/api/v1/time-entries/${encodeURIComponent(id)}`, data),
     removeTimeEntry: (id) => api.del(`/api/v1/time-entries/${encodeURIComponent(id)}`),
   },
 
@@ -337,6 +407,7 @@ export const api = {
     createExternal: (data) => api.post('/api/v1/documents/external', data),
     link: (id, data) => api.post(`/api/v1/documents/${encodeURIComponent(id)}/links`, data),
     downloadUrl: (id) => `${apiBaseUrl}/api/v1/documents/${encodeURIComponent(id)}/download`,
+    download: (id) => rawDownload(`/api/v1/documents/${encodeURIComponent(id)}/download`),
     remove: (id) => api.del(`/api/v1/documents/${encodeURIComponent(id)}`),
   },
 

@@ -1,0 +1,162 @@
+/* Identité BâtiSwift Laz — Industrial Editorial / géométrie architecturale */
+:root {
+  --laz-purple: #2c1b38;
+  --laz-purple-2: #4a3457;
+  --laz-purple-light: #c7b3dc;
+  --laz-ink: #211a29;
+  --laz-text: #302b36;
+  --laz-muted: #6f6876;
+  --laz-bg: #f4f4f5;
+  --laz-white: #fff;
+  --laz-line: #e2e0e5;
+  --laz-green: #267347;
+  --laz-orange: #6f6876;
+  --laz-red: #b34235;
+}
+
+body { font-size: 15px; }
+button, input, select, textarea { font: inherit; }
+
+/* Signature : symbole officiel, jamais de monogramme de substitution. */
+.brand-mark {
+  width: 38px;
+  height: 38px;
+  display: block;
+  object-fit: contain;
+  background: transparent;
+  color: inherit;
+  font-size: 0;
+  letter-spacing: 0;
+}
+.brand-name { font-size: 18px; letter-spacing: -.45px; }
+.brand-name strong { color: var(--laz-purple); }
+.topbar-brand-mark {
+  display: none;
+  width: 27px;
+  height: 27px;
+  object-fit: contain;
+  flex: none;
+}
+.doc-preview-logo { width: 30px; height: 30px; object-fit: contain; flex: none; }
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 18px;
+  color: var(--laz-ink);
+  font-weight: 700;
+}
+.auth-brand img { width: 36px; height: 36px; object-fit: contain; }
+
+/* Lisibilité et hiérarchie DM Sans. */
+.nav-link { min-height: 42px; font-size: 13px; }
+.nav-children a { font-size: 12px; padding: 9px 8px; }
+.nav-caption { font-size: 10px; }
+.workspace-copy strong, .sidebar-user strong { font-size: 12px; }
+.workspace-copy small, .sidebar-user small { font-size: 11px; }
+.breadcrumb { font-size: 12px; }
+.global-search input { font-size: 13px; }
+.page-heading h1 { font-size: 30px; letter-spacing: -.8px; }
+.page-subtitle { font-size: 14px; }
+.button { height: 42px; padding: 0 16px; font-size: 13px; }
+.button-primary { box-shadow: none; }
+.metric-card, .panel { box-shadow: none; }
+.panel.laz-module-panel {
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--laz-line);
+  padding: 18px 0;
+}
+.metric-top { font-size: 12px; }
+.metric-value { font-size: 28px; }
+.metric-foot { font-size: 11px; }
+.panel-heading h2 { font-size: 16px; }
+.panel-heading p { font-size: 12px; }
+.inline-link { font-size: 12px; }
+.project-info strong, .project-progress strong { font-size: 12px; }
+.project-info > span, .project-progress small { font-size: 11px; }
+.attention-item strong, .activity-item strong, .schedule-item > div:nth-child(2) strong { font-size: 12px; }
+.attention-item small, .activity-item p, .activity-item small, .schedule-item p { font-size: 11px; }
+.schedule-tag { font-size: 10px; }
+.page-footer { font-size: 11px; }
+.notification-item strong { font-size: 12px; }
+.notification-item p { font-size: 11px; }
+.notification-item small { font-size: 10px; }
+.popover-heading { font-size: 13px; }
+.text-button { font-size: 12px; }
+.quick-action-grid strong { font-size: 12px; }
+.modal-note, .form-disclaimer { font-size: 12px; }
+
+/* Tableaux, formulaires et modales : structure plutôt que cartes décoratives. */
+.laz-table th { font-size: 12px; }
+.laz-table td { font-size: 14px; }
+.laz-field { font-size: 13px; }
+.laz-field input, .laz-field select, .laz-field textarea { font-size: 14px; }
+.laz-form-modal h2 { font-size: 24px; }
+.modal-copy, .muted-copy { font-size: 13px; }
+.module-search input { font-size: 14px; }
+
+/* Pas de bordures verticales répétées ni de halos décoratifs. */
+.notice-box, .alert-card, .doc-preview-total {
+  border-left: 0;
+  border-top: 1px solid var(--laz-line);
+}
+.alert-card { border: 1px solid var(--laz-line); }
+.button-primary:hover { background: var(--laz-purple-2); }
+.mobile-fab { box-shadow: none; }
+
+/* Les alertes utilisent le gris/violet, jamais le crème, le sable ou le doré. */
+.attention-orange,
+.notification-symbol.warning {
+  background: #f0edf2;
+  color: #5e5666;
+}
+.alert-card.alert-warning {
+  background: #f4f2f5;
+  border-color: #d8d2dc;
+}
+.symbol-sand { background: #eceef1; color: #555b66; }
+.attention-purple,
+.notification-symbol.purple,
+.count-badge,
+.tag-violet {
+  background: #eee9f2;
+  color: var(--laz-purple);
+}
+
+@media (max-width: 1100px) {
+  .page-heading h1 { font-size: 28px; }
+}
+
+@media (max-width: 760px) {
+  body { font-size: 14px; }
+  .topbar-brand-mark { display: block; }
+  .topbar-left { gap: 9px; }
+  .breadcrumb { font-size: 12px; }
+  .page-heading h1 { font-size: 25px; }
+  .page-subtitle { font-size: 13px; max-width: none; }
+  .page-heading .button { height: 40px; font-size: 12px; }
+  .metric-top { font-size: 11px; }
+  .metric-value { font-size: 23px; }
+  .metric-foot { font-size: 11px; }
+  .panel.laz-module-panel { padding: 14px 0; }
+  .panel-heading h2 { font-size: 15px; }
+  .panel-heading p { font-size: 12px; }
+  .project-info strong, .project-progress strong { font-size: 12px; }
+  .project-info > span, .project-progress small { font-size: 11px; }
+  .page-footer { font-size: 11px; }
+  .quick-action-grid strong { font-size: 12px; }
+  .laz-table th { font-size: 11px; }
+  .laz-table td { font-size: 13px; }
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+  .mobile-bottom-nav a { font-size: 11px; }
+}
+
+@media (max-width: 390px) {
+  .metric-top { font-size: 10px; }
+  .metric-value { font-size: 21px; }
+}
+
+@media print {
+  .topbar-brand-mark, .auth-brand { display: none !important; }
+}

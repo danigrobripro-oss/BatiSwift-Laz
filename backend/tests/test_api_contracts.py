@@ -30,8 +30,8 @@ def test_health_and_sso_honesty(client):
 
 
 def test_tenant_isolation_between_two_companies(client):
-    auth_a = _register_company(client, "a@entreprise-alpha.test", "Alpha BTP")
-    auth_b = _register_company(client, "b@entreprise-beta.test", "Beta Rénovation")
+    auth_a = _register_company(client, "a@gmail.com", "Alpha BTP")
+    auth_b = _register_company(client, "b@gmail.com", "Beta Rénovation")
     headers_a = {"Authorization": f"Bearer {auth_a['access_token']}"}
     headers_b = {"Authorization": f"Bearer {auth_b['access_token']}"}
 
@@ -51,7 +51,7 @@ def test_tenant_isolation_between_two_companies(client):
 
 
 def test_end_to_end_quote_project_invoice_payment_and_purchase_idempotency(client):
-    auth = _register_company(client, "owner@laz-e2e.test", "Laz E2E SARL")
+    auth = _register_company(client, "owner@gmail.com", "Laz E2E SARL")
     headers = {"Authorization": f"Bearer {auth['access_token']}"}
 
     # 1. Contact client & fournisseur
@@ -187,8 +187,8 @@ def test_end_to_end_quote_project_invoice_payment_and_purchase_idempotency(clien
 
 
 def test_cross_tenant_fk_references_rejected(client):
-    auth_a = _register_company(client, "fk-a@alpha.test", "Alpha FK")
-    auth_b = _register_company(client, "fk-b@beta.test", "Beta FK")
+    auth_a = _register_company(client, "fk-a@gmail.com", "Alpha FK")
+    auth_b = _register_company(client, "fk-b@gmail.com", "Beta FK")
     headers_a = {"Authorization": f"Bearer {auth_a['access_token']}"}
     headers_b = {"Authorization": f"Bearer {auth_b['access_token']}"}
 
@@ -223,7 +223,7 @@ def test_cross_tenant_fk_references_rejected(client):
         headers=headers_a,
         json={
             "project_id": project_b["id"],
-            "description": "Dépense IDOR",
+            "label": "Dépense IDOR",
             "category": "materials",
             "amount": "100.00",
             "expense_date": "2026-12-20",
@@ -233,7 +233,7 @@ def test_cross_tenant_fk_references_rejected(client):
 
 
 def test_contracts_overview_quote_status_deposit_payment_delete_and_comment_task(client):
-    auth = _register_company(client, "contracts@laz.test", "Laz Contrats")
+    auth = _register_company(client, "contracts@gmail.com", "Laz Contrats")
     headers = {"Authorization": f"Bearer {auth['access_token']}"}
 
     c = client.post(
@@ -305,12 +305,12 @@ def test_rbac_sync_rejection_and_dashboard_financial_scoping(client, db_session)
     from app.core.security import create_access_token, hash_password
     from app.models.tenant import Membership, User
 
-    owner = _register_company(client, "owner-rbac@laz.test", "Laz RBAC")
+    owner = _register_company(client, "owner-rbac@gmail.com", "Laz RBAC")
     company_id = owner["active_membership"]["company_id"]
 
     # Créer un collaborateur "member" (sans droit sur quotes/invoices/finance)
     member_user = User(
-        email="member-rbac@laz.test",
+        email="member-rbac@gmail.com",
         full_name="Ouvrier Terrain",
         password_hash=hash_password("StrongPassword!2026"),
         is_active=True,
@@ -363,6 +363,53 @@ def test_rbac_sync_rejection_and_dashboard_financial_scoping(client, db_session)
         },
     ).json()
     assert push["results"][0]["status"] == "rejected"
+
+
+def test_idempotency_key_replays_mutation_without_duplicate(client, db_session):
+    auth = _register_company(client, "idempotency@gmail.com", "Laz Idempotence")
+    headers = {
+        "Authorization": f"Bearer {auth['access_token']}",
+        "Idempotency-Key": "op-contact-idempotent:1",
+    }
+    payload = {"name": "Client rejoué", "contact_type": "client"}
+
+    first = client.post("/api/v1/contacts", headers=headers, json=payload)
+    assert first.status_code == 201, first.text
+    replay = client.post("/api/v1/contacts", headers=headers, json=payload)
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert len(client.get("/api/v1/contacts", headers=headers).json()) == 1
+
+    changed = client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={**payload, "name": "Charge différente"},
+    )
+    assert changed.status_code == 409
+    assert len(client.get("/api/v1/contacts", headers=headers).json()) == 1
+
+    # Une file hors ligne peut reprendre après l'expiration de 24 h sans recréer l'objet.
+    from datetime import datetime, timedelta, timezone
+    from app.models.pro_integration import IdempotencyKey
+
+    entry = db_session.query(IdempotencyKey).filter_by(user_id=auth["user"]["id"]).one()
+    entry.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db_session.commit()
+    expired_replay = client.post("/api/v1/contacts", headers=headers, json=payload)
+    assert expired_replay.status_code == 201, expired_replay.text
+    assert expired_replay.json()["id"] == first.json()["id"]
+    assert len(client.get("/api/v1/contacts", headers=headers).json()) == 1
+
+    other_auth = _register_company(client, "idempotency-other@gmail.com", "Autre Entreprise")
+    other_headers = {
+        "Authorization": f"Bearer {other_auth['access_token']}",
+        "Idempotency-Key": "op-contact-idempotent:1",
+    }
+    other = client.post("/api/v1/contacts", headers=other_headers, json=payload)
+    assert other.status_code == 201, other.text
+    assert other.json()["id"] != first.json()["id"]
+    assert len(client.get("/api/v1/contacts", headers=other_headers).json()) == 1
+    assert len(client.get("/api/v1/contacts", headers=headers).json()) == 1
 
 
 def test_production_rejects_empty_jwt_secret():

@@ -99,13 +99,19 @@ def create_project(
     ensure_tenant_fk(db, Contact, payload.client_id, ctx.company.id, "Client")
     ensure_company_member(db, payload.manager_id, ctx.company.id, "Responsable")
     ensure_tenant_fk(db, Quote, payload.source_quote_id, ctx.company.id, "Devis d'origine")
+    member_ids = set(payload.member_ids)
+    for user_id in member_ids:
+        ensure_company_member(db, user_id, ctx.company.id, "Collaborateur affecté")
     budget_data = payload.budget
     project = Project(
         company_id=ctx.company.id,
-        **payload.model_dump(exclude={"budget"}),
+        **payload.model_dump(exclude={"budget", "member_ids"}),
     )
     db.add(project)
     db.flush()
+
+    for user_id in member_ids:
+        db.add(ProjectMember(company_id=ctx.company.id, project_id=project.id, user_id=user_id))
 
     db.add(
         ProjectBudget(

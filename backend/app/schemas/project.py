@@ -49,6 +49,7 @@ class ProjectCreate(BaseModel):
     restrict_access: bool = False
     description: str = Field(default="", max_length=8000)
     budget: ProjectBudgetInput | None = None
+    member_ids: list[str] = Field(default_factory=list)
 
 
 class ProjectUpdate(BaseModel):

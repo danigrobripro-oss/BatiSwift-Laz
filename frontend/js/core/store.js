@@ -2,11 +2,11 @@
  * BâtiSwift Laz — Store centralisé, moteur de calcul financier & file de sync hors connexion
  *
  * IMPORTANT :
- * - En l'absence de connexion au backend FastAPI, les données démarrent avec un jeu
- *   d'exemple explicitement étiqueté "Aperçu local" (modifiable/réinitialisable en 1 clic
- *   vers un espace vierge). Aucune donnée n'est présentée comme issue de PostgreSQL.
- * - Chaque mutation est enregistrée dans la file d'attente IndexedDB `syncQueue` afin
- *   de pouvoir être rejouée vers `/api/v1/sync/push` lorsque la connexion FastAPI est active.
+ * - En l'absence de connexion au backend FastAPI, l'espace démarre vide.
+ *   Les données fictives de démonstration ne sont chargées que sur action explicite
+ *   et restent étiquetées comme local, jamais comme des données PostgreSQL.
+ * - Les mutations en ligne utilisent les endpoints REST dédiés. Les mutations hors ligne
+ *   sont conservées dans `syncQueue` ; `/sync/push` n'est plus utilisé pour les créations.
  * - Les formules financières (marge prévisionnelle/réelle, anti-double comptage achats/dépenses,
  *   main-d'œuvre issue des heures) sont identiques à `backend/app/services/profitability.py`.
  */
@@ -14,6 +14,20 @@
 import { uid, roundMoney, toNumber } from './security.js';
 import { setLocalePrefs } from './i18n.js';
 import { api, getApiStatus } from './api.js';
+import {
+  applyRemoteMutation,
+  fetchRemoteEntity,
+  fetchRemoteWorkspace,
+  isRemoteMutationSupported,
+  mapRemoteEntity,
+} from './remote.js';
+import {
+  confirmedIdMap,
+  nextQueuePosition,
+  normalizeSyncQueue,
+  resultEntityForMutation,
+  rewriteQueueReferences,
+} from './sync.js';
 
 const IDB_NAME = 'batiswift_laz_offline';
 const IDB_VERSION = 1;
@@ -116,8 +130,8 @@ export function createEmptyState() {
     },
     company: {
       id: 'cmp_default',
-      name: 'Mon Entreprise BTP',
-      trade: 'Bâtiment & Travaux',
+      name: 'Mon entreprise',
+      trade: '',
       address: '',
       email: '',
       phone: '',
@@ -132,21 +146,21 @@ export function createEmptyState() {
         unitSystem: 'metric',
       },
       docTemplate: {
-        accentColor: '#7138D5',
+        accentColor: '#2C1B38',
         headerNote: '',
         footerNote: 'Validité du devis : 30 jours. Conditions générales applicables.',
         paymentTerms: '30 % à la commande, solde à réception.',
         showLogoMonogram: true,
       },
       subscription: {
-        plan: 'Laz Essentiel',
+        plan: 'Non configuré',
         status: 'Non configuré',
         note: 'Gestion d’abonnement raccordée à la facturation Laz lors du déploiement backend.',
       },
     },
     rolePermissions: structuredClone(DEFAULT_ROLE_PERMISSIONS),
     members: [
-      { id: 'usr_owner', name: 'Compte entreprise', email: 'direction@entreprise.fr', role: 'owner', hourlyRate: 55, status: 'active' },
+      { id: 'usr_owner', name: 'Compte entreprise', email: '', role: 'owner', hourlyRate: 0, status: 'active' },
     ],
     contacts: [],
     projects: [],
@@ -202,7 +216,7 @@ export function createPreviewSampleState() {
         unitSystem: 'metric',
       },
       docTemplate: {
-        accentColor: '#7138D5',
+        accentColor: '#2C1B38',
         headerNote: 'BâtiSwift Laz — Modèle commercial personnalisable',
         footerNote: 'Devis valable 30 jours. Acompte de 30 % à la commande. Aucun moteur fiscal intégré.',
         paymentTerms: 'Virement bancaire à 30 jours fin de mois.',
@@ -595,19 +609,94 @@ async function idbDelete(storeName, key) {
 }
 
 // ---------- Store singleton ----------
-let state = createPreviewSampleState();
+let state = createEmptyState();
 let syncQueue = [];
 const listeners = new Set();
 
 export async function initStore() {
   const saved = await idbGet(IDB_STORE_STATE, STATE_KEY);
-  if (saved && saved.company && Array.isArray(saved.projects)) {
+  if (saved?.meta?.isDemoData) {
+    // Les anciennes previews fictives ne sont plus chargées automatiquement.
+    // Elles restent dans IndexedDB jusqu'à une action utilisateur explicite.
+    state = createEmptyState();
+  } else if (saved && saved.company && Array.isArray(saved.projects)) {
     state = saved;
   }
-  syncQueue = await idbGetAll(IDB_STORE_QUEUE);
+  syncQueue = normalizeSyncQueue(await idbGetAll(IDB_STORE_QUEUE));
+  await Promise.all(syncQueue.map((operation) => idbSet(IDB_STORE_QUEUE, operation)));
   setLocalePrefs(state.company?.prefs);
   emit();
   return state;
+}
+
+const REMOTE_COLLECTIONS = [
+  'contacts', 'projects', 'quotes', 'invoices', 'payments', 'milestones',
+  'expenses', 'purchases', 'tasks', 'timeEntries', 'documents', 'notifications', 'comments', 'auditLogs',
+];
+let remoteHydrationPromise = null;
+
+export function hydrateRemoteWorkspace() {
+  const status = getApiStatus();
+  if (!status.configured || !status.reachable || !status.authenticated) {
+    return Promise.resolve({ skipped: true, reason: 'Backend FastAPI non connecté ou session non authentifiée.' });
+  }
+  if (remoteHydrationPromise) return remoteHydrationPromise;
+
+  remoteHydrationPromise = (async () => {
+    const pendingOperations = syncQueue
+      .filter((op) => op.status !== 'confirmed')
+      .map((op) => ({ op, entity: findMutableEntity(op.entityType, op.entityId) }));
+    try {
+      const { data, errors } = await fetchRemoteWorkspace();
+      if (!getApiStatus().authenticated) {
+        return { skipped: true, reason: 'Session FastAPI terminée pendant l’hydratation.' };
+      }
+      const hasData = Object.keys(data).length > 0;
+      const next = {
+        ...state,
+        meta: {
+          ...state.meta,
+          isDemoData: false,
+          dataSource: syncQueue.length
+            ? 'local-pending'
+            : !hasData ? 'fastapi-error' : Object.keys(errors).length ? 'fastapi-partial' : 'fastapi',
+          remoteErrors: errors,
+          remoteSyncedAt: new Date().toISOString(),
+        },
+      };
+      if (data.session) next.session = data.session;
+      if (data.company) {
+        next.company = {
+          ...state.company,
+          ...data.company,
+          prefs: { ...state.company.prefs, ...(data.company.prefs || {}) },
+          docTemplate: { ...state.company.docTemplate, ...(data.company.docTemplate || {}) },
+        };
+      }
+      if (data.members) next.members = data.members;
+      if (data.rolePermissions) next.rolePermissions = data.rolePermissions;
+      for (const key of REMOTE_COLLECTIONS) {
+        if (Object.hasOwn(data, key)) next[key] = data[key];
+      }
+      state = next;
+      restorePendingLocalOperations(pendingOperations);
+      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      setLocalePrefs(state.company?.prefs);
+      emit();
+      return { data, errors };
+    } catch (error) {
+      const errors = { workspace: error?.message || 'Hydratation FastAPI impossible.' };
+      state = {
+        ...state,
+        meta: { ...state.meta, dataSource: 'fastapi-error', remoteErrors: errors },
+      };
+      emit();
+      return { data: {}, errors };
+    }
+  })().finally(() => {
+    remoteHydrationPromise = null;
+  });
+  return remoteHydrationPromise;
 }
 
 export function getState() {
@@ -627,24 +716,281 @@ function emit() {
   listeners.forEach((cb) => cb(state));
 }
 
-async function persist(mutation) {
-  state.meta.updatedAt = new Date().toISOString();
-  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
-  if (mutation) {
-    const op = {
-      id: uid('op'),
-      entityType: mutation.entityType,
-      entityId: mutation.entityId,
-      action: mutation.action,
-      payload: mutation.payload ?? null,
-      baseVersion: mutation.baseVersion ?? 1,
-      createdAt: new Date().toISOString(),
-      status: 'pending',
-    };
-    syncQueue.push(op);
-    await idbSet(IDB_STORE_QUEUE, op);
+const MUTATION_COLLECTIONS = {
+  contact: 'contacts',
+  project: 'projects',
+  quote: 'quotes',
+  invoice: 'invoices',
+  payment: 'payments',
+  milestone: 'milestones',
+  expense: 'expenses',
+  purchase: 'purchases',
+  task: 'tasks',
+  time_entry: 'timeEntries',
+  document: 'documents',
+  comment: 'comments',
+  notification: 'notifications',
+  member: 'members',
+};
+
+function findMutableEntity(entityType, entityId) {
+  const key = MUTATION_COLLECTIONS[entityType];
+  if (!key || !Array.isArray(state[key])) return null;
+  return state[key].find((item) => item.id === entityId) || null;
+}
+
+function restorePendingLocalOperations(pendingOperations) {
+  // L'hydratation remplace les collections par la version serveur. On rejoue ensuite
+  // uniquement les opérations locales non confirmées, dans leur ordre de file, afin
+  // de ne pas faire disparaître une création, une modification ou une suppression.
+  const applyProjectConversion = (project) => {
+    const quoteId = project?.sourceQuoteId;
+    const quote = state.quotes.find((item) => item.id === quoteId);
+    if (!quote || !project) return;
+    quote.projectId = project.id;
+    if (['Brouillon', 'Envoyé'].includes(quote.status)) quote.status = 'Accepté';
+  };
+
+  for (const { op, entity } of pendingOperations) {
+    if (op.entityType === 'company' && op.action === 'update') {
+      const patch = op.payload || {};
+      state.company = {
+        ...state.company,
+        ...patch,
+        prefs: { ...state.company.prefs, ...(patch.prefs || {}) },
+        docTemplate: { ...state.company.docTemplate, ...(patch.docTemplate || {}) },
+      };
+      continue;
+    }
+    if (op.entityType === 'rbac' && op.action === 'update') {
+      const { role, permissions } = op.payload || {};
+      if (role) state.rolePermissions = { ...state.rolePermissions, [role]: permissions || {} };
+      continue;
+    }
+    if (op.entityType === 'notification' && op.action === 'read_all') {
+      state.notifications.forEach((notification) => { notification.read = true; });
+      continue;
+    }
+
+    const key = MUTATION_COLLECTIONS[op.entityType];
+    if (!key || !Array.isArray(state[key])) continue;
+    const localId = op.localEntityId || op.entityId;
+    const serverId = op.serverEntityId || op.entityId;
+    const index = state[key].findIndex((item) => item.id === localId || item.id === serverId);
+
+    if (op.action === 'delete') {
+      if (index >= 0) state[key].splice(index, 1);
+      continue;
+    }
+
+    if (op.entityType === 'document' && op.action === 'link') {
+      const document = index >= 0 ? state[key][index] : entity;
+      const link = op.payload || {};
+      if (document && link.entityType && link.entityId) {
+        document.links = [...(document.links || [])];
+        if (!document.links.some((item) => item.entityType === link.entityType && item.entityId === link.entityId)) {
+          document.links.push({ entityType: link.entityType, entityId: link.entityId });
+        }
+        if (index < 0) state[key].unshift(document);
+      }
+      continue;
+    }
+
+    const localPatch = op.payload || entity || null;
+    if (!localPatch) continue;
+    if (index >= 0) {
+      state[key][index] = { ...state[key][index], ...localPatch, id: state[key][index].id };
+      if (op.entityType === 'project' && op.action === 'create') applyProjectConversion(state[key][index]);
+    } else if (entity || ['create', 'invite'].includes(op.action)) {
+      const restored = { ...localPatch, id: entity?.id || localId };
+      state[key].unshift(restored);
+      if (op.entityType === 'project' && op.action === 'create') applyProjectConversion(restored);
+    }
   }
+}
+
+function remapLocalReferences(localId, serverId) {
+  if (!localId || !serverId || localId === serverId) return;
+  const remap = (value) => {
+    if (typeof value === 'string') return value === localId ? serverId : value;
+    if (Array.isArray(value)) return value.map(remap);
+    if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) value[key] = remap(child);
+    }
+    return value;
+  };
+  for (const key of new Set(Object.values(MUTATION_COLLECTIONS))) {
+    if (Array.isArray(state[key])) remap(state[key]);
+  }
+}
+
+function replaceMutableEntity(entityType, localEntity, remoteEntity) {
+  const key = MUTATION_COLLECTIONS[entityType];
+  if (!key || !remoteEntity || !Array.isArray(state[key])) return;
+  const collection = state[key];
+  const previousId = localEntity?.id;
+  const index = collection.findIndex(
+    (item) => item.id === previousId || item.id === remoteEntity.id,
+  );
+  if (localEntity) {
+    for (const property of Object.keys(localEntity)) delete localEntity[property];
+    Object.assign(localEntity, remoteEntity);
+    if (index >= 0) collection[index] = localEntity;
+    else collection.unshift(localEntity);
+  } else if (index >= 0) {
+    collection[index] = remoteEntity;
+  } else {
+    collection.unshift(remoteEntity);
+  }
+  if (localEntity) remapLocalReferences(previousId, remoteEntity.id);
+}
+
+function removeMutableEntity(entityType, entityId) {
+  const key = MUTATION_COLLECTIONS[entityType];
+  if (!key || !Array.isArray(state[key])) return;
+  state[key] = state[key].filter((item) => item.id !== entityId);
+}
+
+function applyRemoteResult(mutation, localEntity, result) {
+  if (result.discardLocal) {
+    removeMutableEntity(mutation.entityType, localEntity?.id || mutation.entityId);
+    return;
+  }
+  if (result.company) {
+    const { subscriptionPlan, ...company } = result.company;
+    state.company = {
+      ...state.company,
+      ...company,
+      prefs: { ...state.company.prefs, ...(company.prefs || {}) },
+      docTemplate: { ...state.company.docTemplate, ...(company.docTemplate || {}) },
+    };
+    setLocalePrefs(state.company.prefs);
+  }
+  if (result.role) state.rolePermissions[result.role] = result.permissions;
+  if (result.invoice) {
+    replaceMutableEntity('invoice', findMutableEntity('invoice', result.invoice.id), result.invoice);
+  }
+  if (result.purchase) {
+    replaceMutableEntity('purchase', findMutableEntity('purchase', result.purchase.id), result.purchase);
+  }
+  if (result.expense) {
+    replaceMutableEntity('expense', findMutableEntity('expense', result.expense.id), result.expense);
+  }
+  if (result.entity) replaceMutableEntity(mutation.entityType, localEntity, result.entity);
+
+  // La conversion FastAPI d'un devis met aussi à jour le devis propriétaire.
+  if (mutation.entityType === 'project' && mutation.action === 'create' && result.entity) {
+    const quoteId = mutation.payload?.sourceQuoteId;
+    const quote = state.quotes.find((item) => item.id === quoteId);
+    if (quote) {
+      quote.projectId = result.entity.id;
+      if (['Brouillon', 'Envoyé'].includes(quote.status)) quote.status = 'Accepté';
+      quote.version = (quote.version || 1) + 1;
+    }
+  }
+}
+
+async function discardQueuedMutation(mutation, localEntity, result) {
+  const localId = localEntity?.id || mutation.entityId;
+  const candidates = syncQueue.filter((operation) => (
+    operation.status !== 'confirmed'
+    && operation.entityType === mutation.entityType
+    && operation.action === mutation.action
+    && (operation.entityId === localId || operation.localEntityId === localId)
+  ));
+  const removed = candidates.length ? [candidates[candidates.length - 1]] : [];
+  if (removed.length > 0) {
+    const removedIds = new Set(removed.map((operation) => operation.id));
+    syncQueue = syncQueue.filter((operation) => !removedIds.has(operation.id));
+  }
+
+  const serverEntity = resultEntityForMutation(mutation, result || {});
+  if (serverEntity?.id && localId && serverEntity.id !== localId) {
+    remapLocalReferences(localId, serverEntity.id);
+    rewriteQueueReferences(syncQueue, new Map([[localId, serverEntity.id]]));
+  }
+  await Promise.all(removed.map((operation) => idbDelete(IDB_STORE_QUEUE, operation.id)));
+  if (removed.length > 0 || serverEntity?.id) {
+    await Promise.all(syncQueue.map((operation) => idbSet(IDB_STORE_QUEUE, operation)));
+  }
+}
+
+async function queueMutation(mutation) {
+  if (!mutation) return;
+  if (getApiStatus().configured) state.meta.dataSource = 'local-pending';
+  const localEntity = findMutableEntity(mutation.entityType, mutation.entityId);
+  const baseEntity = localEntity || (mutation.action === 'delete' ? mutation.payload : null);
+  const op = {
+    id: mutation.id || uid('op'),
+    position: nextQueuePosition(syncQueue),
+    localEntityId: mutation.entityId,
+    entityType: mutation.entityType,
+    entityId: mutation.entityId,
+    action: mutation.action,
+    payload: mutation.payload ?? null,
+    remotePayload: mutation.remotePayload || null,
+    baseVersion: mutation.action === 'create'
+      ? null
+      : mutation.baseVersion ?? baseEntity?.version ?? null,
+    baseUpdatedAt: mutation.baseUpdatedAt ?? baseEntity?.updatedAt ?? null,
+    createdAt: new Date().toISOString(),
+    status: 'pending',
+  };
+  syncQueue.push(op);
+  await idbSet(IDB_STORE_QUEUE, op);
+}
+
+async function persist(mutation) {
+  if (mutation && !mutation.id) mutation = { ...mutation, id: uid('op') };
+  state.meta.updatedAt = new Date().toISOString();
+  const status = getApiStatus();
+  const localEntity = mutation ? findMutableEntity(mutation.entityType, mutation.entityId) : null;
+  const canUseRest = mutation
+    && isRemoteMutationSupported(mutation)
+    && status.configured
+    && status.reachable
+    && status.authenticated;
+
+  if (canUseRest) {
+    try {
+      const result = await applyRemoteMutation(mutation, state.members);
+      await discardQueuedMutation(mutation, localEntity, result);
+      if (result.refresh) await hydrateRemoteWorkspace();
+      else applyRemoteResult(mutation, localEntity, result);
+      state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}) };
+      delete state.meta.remoteErrors.mutation;
+      if (syncQueue.length === 0 && Object.keys(state.meta.remoteErrors).length === 0) {
+        state.meta.dataSource = 'fastapi';
+      }
+      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      emit();
+      return { remote: true };
+    } catch (error) {
+      if (error?.status === 0) {
+        // Hors ligne : conserver la modification locale et ne pas la prétendre synchronisée.
+        state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}), mutation: error.message };
+        await queueMutation(mutation);
+        await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+        emit();
+        return { remote: false, queued: true, error };
+      }
+
+      // Erreur HTTP : recharger l'état serveur pour ne pas laisser une modification locale fantôme.
+      state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}), mutation: error.message };
+      state.meta.dataSource = 'fastapi-error';
+      if (getApiStatus().authenticated) await hydrateRemoteWorkspace();
+      state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}), mutation: error.message };
+      state.meta.dataSource = 'fastapi-error';
+      await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      emit();
+      throw error;
+    }
+  }
+
+  await queueMutation(mutation);
+  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
   emit();
+  return { remote: false, queued: Boolean(mutation) };
 }
 
 export function addAudit(action, summary) {
@@ -668,6 +1014,7 @@ export function pushNotification({ kind = 'info', title, body, targetPage = 'das
     targetPage,
     targetId,
     read: false,
+    server: false,
     createdAt: new Date().toISOString(),
   });
 }
@@ -878,7 +1225,7 @@ export async function deleteContact(id) {
   if (!target) return;
   state.contacts = state.contacts.filter((c) => c.id !== id);
   addAudit('contact.deleted', `Contact supprimé : ${target.name}`);
-  await persist({ entityType: 'contact', entityId: id, action: 'delete' });
+  await persist({ entityType: 'contact', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function saveQuote(data) {
@@ -925,7 +1272,7 @@ export async function deleteQuote(id) {
   if (!q) return;
   state.quotes = state.quotes.filter((x) => x.id !== id);
   addAudit('quote.deleted', `Devis supprimé : ${q.reference}`);
-  await persist({ entityType: 'quote', entityId: id, action: 'delete' });
+  await persist({ entityType: 'quote', entityId: id, action: 'delete', payload: { ...q } });
 }
 
 export async function convertQuoteToProject(quoteId) {
@@ -966,7 +1313,7 @@ export async function convertQuoteToProject(quoteId) {
   state.projects.unshift(project);
   addAudit('quote.converted_project', `Devis ${quote.reference} transformé en chantier : ${project.name}`);
   pushNotification({ kind: 'project', title: 'Chantier créé depuis devis', body: `${project.name} (${quote.reference})`, targetPage: 'projectDetail', targetId: project.id });
-  await persist({ entityType: 'project', entityId: project.id, action: 'create', payload: project });
+  await persist({ entityType: 'project', entityId: project.id, action: 'create', payload: { ...project, remoteConversion: true } });
   return project;
 }
 
@@ -990,7 +1337,7 @@ export async function convertQuoteToInvoice(quoteId, type = 'final') {
   };
   state.invoices.unshift(invoice);
   addAudit('invoice.from_quote', `Facture ${invoice.reference} créée depuis ${quote.reference}`);
-  await persist({ entityType: 'invoice', entityId: invoice.id, action: 'create', payload: invoice });
+  await persist({ entityType: 'invoice', entityId: invoice.id, action: 'create', payload: { ...invoice, remoteConversion: true } });
   return invoice;
 }
 
@@ -1005,10 +1352,11 @@ export async function saveInvoice(data) {
   if (data.id) {
     const idx = state.invoices.findIndex((i) => i.id === data.id);
     if (idx === -1) return null;
-    state.invoices[idx] = { ...state.invoices[idx], ...data, lines, version: (state.invoices[idx].version || 1) + 1 };
+    const prev = state.invoices[idx];
+    state.invoices[idx] = { ...prev, ...data, lines, version: (prev.version || 1) + 1 };
     recalcInvoiceStatus(data.id);
     addAudit('invoice.updated', `Facture mise à jour : ${state.invoices[idx].reference}`);
-    await persist({ entityType: 'invoice', entityId: data.id, action: 'update', payload: state.invoices[idx] });
+    await persist({ entityType: 'invoice', entityId: data.id, action: 'update', payload: state.invoices[idx], baseVersion: prev.version || 1 });
     return state.invoices[idx];
   }
   const nextNum = String(state.invoices.length + 32).padStart(3, '0');
@@ -1038,7 +1386,7 @@ export async function deleteInvoice(id) {
   state.invoices = state.invoices.filter((i) => i.id !== id);
   state.payments = state.payments.filter((p) => p.invoiceId !== id);
   addAudit('invoice.deleted', `Facture supprimée : ${inv.reference}`);
-  await persist({ entityType: 'invoice', entityId: id, action: 'delete' });
+  await persist({ entityType: 'invoice', entityId: id, action: 'delete', payload: { ...inv } });
 }
 
 export async function savePayment(data) {
@@ -1065,7 +1413,7 @@ export async function deletePayment(id) {
   if (!p) return;
   state.payments = state.payments.filter((x) => x.id !== id);
   recalcInvoiceStatus(p.invoiceId);
-  await persist({ entityType: 'payment', entityId: id, action: 'delete' });
+  await persist({ entityType: 'payment', entityId: id, action: 'delete', payload: { ...p, invoiceId: p.invoiceId } });
 }
 
 export async function saveMilestone(data) {
@@ -1094,8 +1442,10 @@ export async function updateMilestoneStatus(id, status) {
 }
 
 export async function deleteMilestone(id) {
+  const target = state.milestones.find((item) => item.id === id);
+  if (!target) return;
   state.milestones = state.milestones.filter((x) => x.id !== id);
-  await persist({ entityType: 'milestone', entityId: id, action: 'delete' });
+  await persist({ entityType: 'milestone', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function saveProject(data) {
@@ -1156,7 +1506,7 @@ export async function deleteProject(id) {
   if (!prj) return;
   state.projects = state.projects.filter((p) => p.id !== id);
   addAudit('project.deleted', `Chantier supprimé : ${prj.name}`);
-  await persist({ entityType: 'project', entityId: id, action: 'delete' });
+  await persist({ entityType: 'project', entityId: id, action: 'delete', payload: { ...prj } });
 }
 
 export async function saveExpense(data) {
@@ -1192,7 +1542,7 @@ export async function deleteExpense(id) {
     if (pur) pur.expenseId = null;
   }
   state.expenses = state.expenses.filter((e) => e.id !== id);
-  await persist({ entityType: 'expense', entityId: id, action: 'delete' });
+  await persist({ entityType: 'expense', entityId: id, action: 'delete', payload: { ...exp } });
 }
 
 export async function savePurchase(data) {
@@ -1254,13 +1604,15 @@ export async function recordPurchaseAsExpense(purchaseId) {
     purchase.status = 'Reçu';
   }
   addAudit('purchase.converted', `Achat ${purchase.reference} enregistré comme dépense unique`);
-  await persist({ entityType: 'purchase', entityId: purchase.id, action: 'update', payload: { expenseId: expense.id, status: purchase.status } });
+  await persist({ entityType: 'purchase', entityId: purchase.id, action: 'update', payload: { expenseId: expense.id, status: purchase.status, remoteRecordExpense: true } });
   return { created: true, expense };
 }
 
 export async function deletePurchase(id) {
+  const target = state.purchases.find((item) => item.id === id);
+  if (!target) return;
   state.purchases = state.purchases.filter((p) => p.id !== id);
-  await persist({ entityType: 'purchase', entityId: id, action: 'delete' });
+  await persist({ entityType: 'purchase', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function saveTask(data) {
@@ -1289,8 +1641,10 @@ export async function saveTask(data) {
 }
 
 export async function deleteTask(id) {
+  const target = state.tasks.find((item) => item.id === id);
+  if (!target) return;
   state.tasks = state.tasks.filter((t) => t.id !== id);
-  await persist({ entityType: 'task', entityId: id, action: 'delete' });
+  await persist({ entityType: 'task', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function saveTimeEntry(data) {
@@ -1311,8 +1665,10 @@ export async function saveTimeEntry(data) {
 }
 
 export async function deleteTimeEntry(id) {
+  const target = state.timeEntries.find((item) => item.id === id);
+  if (!target) return;
   state.timeEntries = state.timeEntries.filter((t) => t.id !== id);
-  await persist({ entityType: 'time_entry', entityId: id, action: 'delete' });
+  await persist({ entityType: 'time_entry', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function saveDocument(data) {
@@ -1325,11 +1681,18 @@ export async function saveDocument(data) {
     sizeLabel: data.sizeLabel || (data.source === 'external' ? 'Lien externe' : 'Métadonnée locale'),
     uploadedAt: new Date().toISOString(),
     uploadedBy: state.session.name,
+    server: false,
     links: Array.isArray(data.links) ? data.links : [],
   };
   state.documents.unshift(doc);
   addAudit('document.added', `Document ajouté : ${doc.name}`);
-  await persist({ entityType: 'document', entityId: doc.id, action: 'create', payload: doc });
+  await persist({
+    entityType: 'document',
+    entityId: doc.id,
+    action: 'create',
+    payload: doc,
+    remotePayload: data.file ? { ...doc, file: data.file } : undefined,
+  });
   return doc;
 }
 
@@ -1343,8 +1706,10 @@ export async function addDocumentLink(docId, entityType, entityId) {
 }
 
 export async function deleteDocument(id) {
+  const target = state.documents.find((item) => item.id === id);
+  if (!target) return;
   state.documents = state.documents.filter((d) => d.id !== id);
-  await persist({ entityType: 'document', entityId: id, action: 'delete' });
+  await persist({ entityType: 'document', entityId: id, action: 'delete', payload: { ...target } });
 }
 
 export async function addComment({ entityType, entityId, body, parentId = null }) {
@@ -1386,12 +1751,17 @@ export async function convertCommentToTask(commentId) {
 export async function markNotificationRead(id) {
   const n = state.notifications.find((x) => x.id === id);
   if (n) n.read = true;
-  await persist();
+  if (n?.server === true) await persist({ entityType: 'notification', entityId: id, action: 'read' });
+  else await persist();
 }
 
 export async function markAllNotificationsRead() {
   state.notifications.forEach((n) => (n.read = true));
-  await persist();
+  if (state.notifications.some((n) => n.server === true)) {
+    await persist({ entityType: 'notification', entityId: 'all', action: 'read_all' });
+  } else {
+    await persist();
+  }
 }
 
 export async function updateCompany(patch) {
@@ -1428,7 +1798,7 @@ export async function updateRolePermission(role, moduleName, action, enabled) {
   else list.delete(action);
   state.rolePermissions[role] = state.rolePermissions[role] || {};
   state.rolePermissions[role][moduleName] = [...list];
-  await persist({ entityType: 'rbac', entityId: `${role}:${moduleName}`, action: 'update', payload: { role, moduleName, actions: [...list] } });
+  await persist({ entityType: 'rbac', entityId: `${role}:${moduleName}`, action: 'update', payload: { role, permissions: state.rolePermissions[role] } });
 }
 
 export async function toggleProjectMember(projectId, memberId) {
@@ -1441,97 +1811,260 @@ export async function toggleProjectMember(projectId, memberId) {
   await persist({ entityType: 'project', entityId: projectId, action: 'assign_members', payload: { assignedMemberIds: prj.assignedMemberIds } });
 }
 
-// ---------- Offline Sync Push ----------
-const SYNC_ALLOWED_ENTITIES = new Set([
-  'contact', 'project', 'quote', 'invoice', 'expense', 'purchase', 'task', 'time_entry', 'comment',
-]);
-const SYNC_ALLOWED_ACTIONS = new Set(['create', 'update', 'delete']);
+// ---------- Offline Sync : replay REST ordonné et idempotent ----------
+// Une opération confirmée conserve son identifiant serveur tant qu'une opération
+// dépendante ou en conflit subsiste. Ainsi, une reprise ne recrée pas l'objet.
 
-export async function syncPendingOperations() {
+let syncPendingPromise = null;
+
+function syncConflictError(message, details = {}) {
+  const error = new Error(message);
+  error.status = 409;
+  error.code = 'VERSION_CONFLICT';
+  error.details = details;
+  return error;
+}
+
+const PREFLIGHT_ENTITY_TYPES = new Set([
+  'contact', 'project', 'quote', 'invoice', 'payment', 'milestone',
+  'expense', 'purchase', 'task', 'time_entry', 'document', 'comment',
+]);
+
+async function preflightRemoteMutation(operation) {
+  if (!['update', 'delete'].includes(operation.action) || !PREFLIGHT_ENTITY_TYPES.has(operation.entityType)) {
+    return { missing: false };
+  }
+  let current;
+  try {
+    current = await fetchRemoteEntity(operation.entityType, operation.entityId);
+  } catch (error) {
+    if (error?.status === 404 && operation.action === 'delete') return { missing: true };
+    throw error;
+  }
+  if (!current) {
+    if (operation.action === 'delete') return { missing: true };
+    throw syncConflictError('Enregistrement introuvable sur le serveur (supprimé ou non synchronisé).');
+  }
+
+  const snapshot = mapRemoteEntity(operation.entityType, current, state.members);
+  if (
+    operation.baseVersion !== null
+    && operation.baseVersion !== undefined
+    && current.version !== null
+    && current.version !== undefined
+    && Number(current.version) !== Number(operation.baseVersion)
+  ) {
+    throw syncConflictError(
+      `Version serveur (${current.version}) différente de la version locale (${operation.baseVersion}).`,
+      { serverVersion: current.version, serverSnapshot: snapshot },
+    );
+  }
+  if (operation.baseUpdatedAt && current.updated_at && operation.baseUpdatedAt !== current.updated_at) {
+    throw syncConflictError('Une modification distante plus récente a été détectée.', {
+      serverSnapshot: snapshot,
+    });
+  }
+  return { missing: false, snapshot };
+}
+
+async function makeSyncConflict(operation, error) {
+  let serverSnapshot = error?.details?.serverSnapshot || null;
+  let serverVersion = error?.details?.serverVersion ?? null;
+  if (!serverSnapshot && error?.status === 409) {
+    try {
+      const current = await fetchRemoteEntity(operation.entityType, operation.entityId);
+      if (current) {
+        serverSnapshot = mapRemoteEntity(operation.entityType, current, state.members);
+        serverVersion = current.version ?? null;
+      }
+    } catch {
+      // Le snapshot reste facultatif ; le conflit et l'opération sont conservés.
+    }
+  }
+  return {
+    id: operation.id,
+    entityType: operation.entityType,
+    entityId: operation.entityId,
+    reason: error?.message || 'Opération refusée par le serveur.',
+    status: error?.code || 'HTTP_ERROR',
+    serverVersion,
+    serverSnapshot,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+async function performSyncPendingOperations() {
   const status = getApiStatus();
   if (!status.configured || !status.reachable || !status.authenticated) {
-    return { synced: 0, conflicts: 0, reason: 'Backend FastAPI non connecté ou session non authentifiée.' };
+    return { synced: 0, conflicts: 0, reason: 'Backend FastAPI non connecté ou session non authentifiée.', deferred: syncQueue.length };
   }
-  if (syncQueue.length === 0) return { synced: 0, conflicts: 0, reason: 'Aucune opération en attente.' };
+  if (syncQueue.length === 0) return { synced: 0, conflicts: 0, reason: 'Aucune opération en attente.', deferred: 0 };
 
-  const eligible = syncQueue.filter(
-    (op) => SYNC_ALLOWED_ENTITIES.has(op.entityType) && SYNC_ALLOWED_ACTIONS.has(op.action)
-  );
-  if (eligible.length === 0) {
-    return { synced: 0, conflicts: 0, reason: 'Aucune opération éligible à /api/v1/sync/push.' };
+  syncQueue = normalizeSyncQueue(syncQueue);
+  const firstPending = syncQueue.find((operation) => operation.status !== 'confirmed');
+  if (firstPending && ['conflict', 'failed'].includes(firstPending.status)) {
+    return {
+      synced: 0,
+      conflicts: state.syncConflicts.length,
+      reason: 'Un conflit doit être résolu avant de poursuivre la file.',
+      deferred: syncQueue.filter((operation) => operation.status !== 'confirmed').length,
+    };
   }
 
-  const wireOps = eligible.map((op) => ({
-    client_op_id: op.id,
-    entity_type: op.entityType,
-    entity_id: op.entityId,
-    action: op.action,
-    base_version: op.baseVersion ?? null,
-    payload: op.payload && typeof op.payload === 'object' ? op.payload : {},
-  }));
+  let idMap = confirmedIdMap(syncQueue);
+  rewriteQueueReferences(syncQueue, idMap);
+  const newConflicts = [];
+  let syncedCount = 0;
+  let networkError = null;
+  let deferredReason = null;
 
-  try {
-    const res = await api.sync.push(wireOps);
-    const results = Array.isArray(res?.results) ? res.results : [];
-    const doneIds = new Set();
-    const newConflicts = [];
-    let syncedCount = 0;
+  for (const operation of [...syncQueue]) {
+    if (operation.status === 'confirmed') continue;
+    if (!isRemoteMutationSupported(operation)) {
+      deferredReason = `Mutation ${operation.entityType}:${operation.action} non prise en charge par le replay REST.`;
+      break;
+    }
 
-    for (const r of results) {
-      if (r.status === 'accepted' || r.status === 'duplicate') {
-        doneIds.add(r.client_op_id);
-        if (r.status === 'accepted') syncedCount += 1;
-      } else if (r.status === 'conflict' || r.status === 'rejected') {
-        doneIds.add(r.client_op_id);
-        newConflicts.push({
-          id: r.client_op_id,
-          entityType: r.entity_type,
-          entityId: r.entity_id,
-          reason: r.message || (r.status === 'rejected' ? 'Opération refusée par le serveur.' : 'Conflit de version détecté.'),
-          serverVersion: r.server_version ?? null,
-          serverSnapshot: r.server_snapshot ?? null,
-          status: r.status,
-          createdAt: new Date().toISOString(),
-        });
+    const localId = operation.localEntityId || operation.entityId;
+    const mappedEntityId = idMap.get(localId) || operation.entityId;
+    const operationToApply = { ...operation, entityId: mappedEntityId };
+
+    try {
+      const preflight = await preflightRemoteMutation(operationToApply);
+      const result = preflight.missing && operation.action === 'delete'
+        ? {}
+        : await applyRemoteMutation(operationToApply, state.members);
+      const serverEntity = resultEntityForMutation(operationToApply, result);
+      const serverEntityId = result.discardLocal ? null : serverEntity?.id || mappedEntityId;
+
+      operation.status = 'confirmed';
+      operation.serverEntityId = serverEntityId;
+      operation.serverVersion = serverEntity?.version ?? null;
+      operation.serverSnapshot = serverEntity || null;
+      operation.confirmedAt = new Date().toISOString();
+      operation.conflictReason = null;
+      operation.entityId = serverEntityId || mappedEntityId;
+      if (serverEntityId) {
+        idMap.set(localId, serverEntityId);
+        remapLocalReferences(localId, serverEntityId);
       }
-    }
-
-    for (const id of doneIds) {
-      await idbDelete(IDB_STORE_QUEUE, id);
-    }
-    syncQueue = syncQueue.filter((op) => !doneIds.has(op.id));
-    if (newConflicts.length > 0) {
-      state.syncConflicts = [...newConflicts, ...state.syncConflicts];
+      rewriteQueueReferences(syncQueue, idMap);
+      await idbSet(IDB_STORE_QUEUE, operation);
       await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+      syncedCount += 1;
+    } catch (error) {
+      if (error?.status === 0) {
+        networkError = error.message;
+        operation.status = 'pending';
+        await idbSet(IDB_STORE_QUEUE, operation);
+        break;
+      }
+      const conflict = await makeSyncConflict(operationToApply, error);
+      operation.status = 'conflict';
+      operation.conflictReason = conflict.reason;
+      newConflicts.push(conflict);
+      await idbSet(IDB_STORE_QUEUE, operation);
+      break;
     }
-    emit();
-    return { synced: syncedCount, conflicts: newConflicts.length, reason: 'ok' };
-  } catch (err) {
-    return { synced: 0, conflicts: 0, reason: err.message };
   }
+
+  const confirmedIds = new Set(
+    syncQueue.filter((operation) => operation.status === 'confirmed').map((operation) => operation.id),
+  );
+  const conflictsById = new Map(state.syncConflicts.map((conflict) => [conflict.id, conflict]));
+  for (const conflict of newConflicts) conflictsById.set(conflict.id, conflict);
+  for (const id of confirmedIds) conflictsById.delete(id);
+  state.syncConflicts = [...conflictsById.values()];
+
+  if (syncQueue.every((operation) => operation.status === 'confirmed')) {
+    await Promise.all(syncQueue.map((operation) => idbDelete(IDB_STORE_QUEUE, operation.id)));
+    syncQueue = [];
+    state.meta.remoteErrors = { ...(state.meta.remoteErrors || {}) };
+    delete state.meta.remoteErrors.mutation;
+    const hydration = await hydrateRemoteWorkspace();
+    const hydrationErrors = Object.keys(hydration.errors || {}).length;
+    emit();
+    return {
+      synced: syncedCount,
+      conflicts: 0,
+      reason: hydrationErrors ? 'Synchronisation terminée avec une hydratation partielle.' : 'ok',
+      deferred: 0,
+      hydrationErrors,
+    };
+  }
+
+  state.meta.dataSource = 'local-pending';
+  state.meta.remoteErrors = {
+    ...(state.meta.remoteErrors || {}),
+    mutation: networkError || deferredReason || (newConflicts.length
+      ? 'Une opération est en conflit ; la file est conservée.'
+      : 'Opérations hors ligne en attente.'),
+  };
+  await Promise.all(syncQueue.map((operation) => idbSet(IDB_STORE_QUEUE, operation)));
+  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  emit();
+  return {
+    synced: syncedCount,
+    conflicts: newConflicts.length,
+    reason: networkError || deferredReason || (newConflicts.length
+      ? 'Certaines opérations sont en conflit.'
+      : 'Opérations en attente de reprise.'),
+    deferred: syncQueue.filter((operation) => operation.status !== 'confirmed').length,
+    confirmed: syncQueue.filter((operation) => operation.status === 'confirmed').length,
+  };
+}
+
+export function syncPendingOperations() {
+  if (syncPendingPromise) return syncPendingPromise;
+  syncPendingPromise = performSyncPendingOperations().finally(() => {
+    syncPendingPromise = null;
+  });
+  return syncPendingPromise;
 }
 
 export async function resolveConflict(conflictId, resolution) {
-  const conflict = state.syncConflicts.find((c) => c.id === conflictId);
-  if (conflict && resolution === 'server' && conflict.serverSnapshot) {
-    const listMap = {
-      contact: 'contacts',
-      project: 'projects',
-      quote: 'quotes',
-      invoice: 'invoices',
-      expense: 'expenses',
-      purchase: 'purchases',
-      task: 'tasks',
-    };
-    const key = listMap[conflict.entityType];
-    if (key && Array.isArray(state[key])) {
-      const idx = state[key].findIndex((x) => x.id === conflict.entityId);
-      if (idx !== -1) {
-        state[key][idx] = { ...state[key][idx], ...conflict.serverSnapshot };
-      }
+  const conflict = state.syncConflicts.find((item) => item.id === conflictId);
+  const operation = syncQueue.find((item) => item.id === conflictId);
+  if (!conflict || !operation) return;
+  if (!['server', 'local'].includes(resolution)) throw new Error('Résolution de conflit invalide.');
+
+  if (resolution === 'server') {
+    const snapshot = conflict.serverSnapshot;
+    if (operation.action === 'create' && !snapshot?.id) {
+      throw new Error('Impossible de choisir la version serveur sans identifiant serveur confirmé.');
+    }
+    if (snapshot) {
+      const localEntity = findMutableEntity(operation.entityType, snapshot.id)
+        || findMutableEntity(operation.entityType, operation.entityId);
+      replaceMutableEntity(operation.entityType, localEntity, snapshot);
+    }
+    operation.status = 'confirmed';
+    operation.serverEntityId = snapshot?.id || operation.serverEntityId || operation.entityId;
+    operation.serverVersion = snapshot?.version ?? operation.serverVersion ?? null;
+    operation.serverSnapshot = snapshot || operation.serverSnapshot || null;
+    operation.confirmedAt = new Date().toISOString();
+    operation.conflictReason = null;
+  } else {
+    operation.status = 'pending';
+    operation.conflictReason = null;
+    if (conflict.serverSnapshot) {
+      operation.baseVersion = conflict.serverSnapshot.version ?? operation.baseVersion;
+      operation.baseUpdatedAt = conflict.serverSnapshot.updatedAt ?? operation.baseUpdatedAt;
     }
   }
-  state.syncConflicts = state.syncConflicts.filter((c) => c.id !== conflictId);
+
+  state.syncConflicts = state.syncConflicts.filter((item) => item.id !== conflictId);
   addAudit('sync.conflict_resolved', `Conflit résolu (${resolution})`);
-  await persist();
+  await idbSet(IDB_STORE_QUEUE, operation);
+  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+
+  const status = getApiStatus();
+  if (status.configured && status.reachable && status.authenticated) {
+    if (resolution === 'server' && !conflict.serverSnapshot) await hydrateRemoteWorkspace();
+    return syncPendingOperations();
+  }
+  state.meta.dataSource = 'local-pending';
+  await idbSet(IDB_STORE_STATE, state, STATE_KEY);
+  emit();
+  return { synced: 0, conflicts: state.syncConflicts.length, deferred: syncQueue.length, reason: 'Conflit résolu localement.' };
 }

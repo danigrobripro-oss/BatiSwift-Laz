@@ -235,7 +235,7 @@ export function renderQuotes(container, { navigate, params }) {
         };
 
     const clients = state.contacts.filter((c) => c.type === 'client' || c.type === 'both');
-    const accent = state.company.docTemplate?.accentColor || '#7138D5';
+    const accent = state.company.docTemplate?.accentColor || '#2C1B38';
 
     const renderPreviewHtml = () => {
       const client = state.contacts.find((c) => c.id === draft.clientId);
@@ -244,7 +244,7 @@ export function renderQuotes(container, { navigate, params }) {
         <div class="doc-preview-sheet" style="--doc-accent:${esc(accent)}">
           <div class="doc-preview-head">
             <div>
-              <div class="doc-preview-brand"><span class="doc-preview-mark">B</span><strong>${esc(state.company.name)}</strong></div>
+              <div class="doc-preview-brand"><img class="doc-preview-logo" src="/assets/batiswift-logo.svg" alt="" width="30" height="30"><strong>${esc(state.company.name)}</strong></div>
               <small>${esc(state.company.address || '')}</small>
               <small>${esc(state.company.email || '')} ${state.company.phone ? '· ' + esc(state.company.phone) : ''}</small>
             </div>

@@ -90,8 +90,8 @@ export function renderDashboard(container, { navigate, openQuickModal }) {
 
   const onboardingHtml = showOnboarding
     ? panel(
-        'Démarrer votre espace BâtiSwift Laz',
-        'Choisissez librement votre première action — aucun parcours imposé.',
+        'Votre espace est prêt',
+        'Aucun chantier, contact ou devis n’est enregistré.',
         `<div class="onboarding-actions">
           <button type="button" class="button button-primary" data-page="projects">${icon('plus', 15)} Créer un chantier</button>
           <button type="button" class="button button-secondary" data-page="contacts">Ajouter un client</button>
@@ -222,7 +222,7 @@ export function renderDashboard(container, { navigate, openQuickModal }) {
           </a>`
                 )
                 .join('')
-            : `<p class="muted-copy">Tout est à jour.</p>`
+            : `<p class="muted-copy">Aucune action à traiter.</p>`
         }</div>`,
         `<span class="count-badge">${attentionItems.length}</span>`
       )}
