@@ -20,13 +20,15 @@ Logiciel international de gestion opérationnelle pour les entreprises du BTP �
 │   ├── index.html
 │   ├── manifest.webmanifest
 │   ├── sw.js                      # Service Worker (cache shell + bypass strict /api/)
-│   ├── assets/                    # Icônes PWA PNG + monogramme SVG provisoire
+│   ├── assets/                    # SVG officiel BâtiSwift + icônes PWA
 │   ├── css/
-│   │   ├── laz.css                # Identité visuelle BâtiSwift (#7138D5 / #A879FF / DM Sans)
-│   │   └── laz-modules.css
+│   │   ├── laz.css                # Structure et composants DM Sans
+│   │   ├── laz-modules.css        # Modules métier
+│   │   ├── brand.css              # Identité BâtiSwift (violet officiel / gris)
+│   │   └── loading.css            # Animations officielles de marque
 │   └── js/
 │       ├── app.js                 # Routeur SPA, recherche Ctrl/Cmd+K, barre mobile
-│       ├── core/                  # security, i18n, icons, api, store (IndexedDB), ui, pwa
+│       ├── core/                  # security, i18n, icons, api, store, ui, loading, pwa
 │       └── views/                 # 14 vues métier connectées (dashboard, commercial, chantiers, etc.)
 ├── backend/                       # Backend FastAPI + SQLAlchemy 2.0 + PostgreSQL + Alembic
 │   ├── Dockerfile
@@ -59,7 +61,13 @@ npm install
 npm run dev
 ```
 
-Ouvrir `http://localhost:3000`. En l'absence d'API FastAPI joignable, l'interface affiche un bandeau transparent indiquant le mode **prévisualisation locale** (IndexedDB dans le navigateur). Si IndexedDB est vide lors du premier lancement en prévisualisation locale, un jeu de données d'exemple est chargé localement (réinitialisable en un clic depuis **Paramètres → Backend & Sécurité**).
+Ouvrir `http://localhost:3000`. En l'absence d'API FastAPI joignable, l'interface affiche un bandeau transparent indiquant le mode **prévisualisation locale** (IndexedDB dans le navigateur). L'espace démarre vide ; les données fictives de démonstration ne sont chargées que sur action explicite depuis **Paramètres → Backend & Sécurité**.
+
+### Connexion aux données FastAPI
+
+Après authentification, les modules hydratent les données depuis `/api/v1` et adaptent les réponses `snake_case` vers le store `camelCase`. Les créations, modifications et suppressions prises en charge utilisent les endpoints REST dédiés (`contacts`, `projects`, `quotes`, `invoices`, `payments`, `milestones`, `expenses`, `purchases`, `tasks`, `time-entries`, documents externes, commentaires et paramètres entreprise), puis réconcilient les identifiants retour du serveur.
+
+Le endpoint `/sync/push` n'est plus utilisé par le store pour les créations. Les opérations hors ligne restent dans la file IndexedDB avec le bandeau `local-pending`, puis sont rejouées dans leur ordre via les endpoints REST dédiés. Les identifiants locaux sont réécrits vers les identifiants serveur dans les objets et les opérations dépendantes. Les mutations envoient un en-tête `Idempotency-Key` stable ; FastAPI réutilise la table existante `idempotency_keys` pour éviter les doublons lorsqu'une réponse réseau est perdue. Les conflits de version sont conservés pour résolution explicite. Hors ligne, les fichiers restent dans `remotePayload` et sont téléversés via `/documents/upload` lors de la reprise.
 
 ---
 
@@ -189,14 +197,14 @@ Pour connecter le frontend à votre backend FastAPI, lancez `npm run dev` à la 
 - **Python 3.11+ / Docker** pour le backend ; **Node.js 20+** uniquement pour la prévisualisation/lint local du frontend.
 - **Serveur SMTP / fournisseur transactionnel** pour envoyer réellement les invitations collaborateurs (actuellement stockées en base sans envoi d'e-mail).
 - **Stockage objet S3/compatible** recommandé si l'API est déployée sur plusieurs réplicas (stockage disque local confiné par défaut).
-- **Logo officiel BâtiSwift** en remplacement du monogramme provisoire **B**.
+- **Logo officiel BâtiSwift** : `frontend/assets/batiswift-logo.svg`, copié à l’identique depuis le projet BâtiSwift classique.
 - **Contrat SSO BâtiSwift** si une authentification unifiée avec d'autres produits de l'écosystème est souhaitée ultérieurement.
 
 ---
 
-## Remplacement du logo provisoire
+## Logo et animations officiels
 
-Les fichiers d'icônes présents dans `frontend/assets/` (`icon.svg`, `pwa-192x192.png`, `pwa-512x512.png`, `pwa-maskable-512x512.png`, `apple-touch-icon.png`) utilisent un monogramme provisoire **B**. Pour intégrer le logo officiel, remplacez ces fichiers aux mêmes dimensions (en conservant la marge de sécurité pour `pwa-maskable-512x512.png`).
+`frontend/assets/batiswift-logo.svg` et `frontend/assets/icon.svg` reprennent exactement `BatiSwift/assets/logo.svg`. Les animations d’accueil et de navigation sont reprises de `BatiSwift/loading-references/` via `frontend/js/core/loading.js` et `frontend/css/loading.css`. Les anciennes icônes PNG avec monogramme ne sont plus référencées par le manifeste.
 
 ---
 
@@ -207,6 +215,9 @@ Les fichiers d'icônes présents dans `frontend/assets/` (`icon.svg`, `pwa-192x1
 ```bash
 npm run lint
 npm run build
+npm run test:remote
+npm run test:store
+npm run test:sync
 python3 -m compileall -q backend/app backend/alembic backend/tests
 python3 -m unittest discover -s backend/tests -p 'test_profitability.py' -v
 ```
@@ -237,5 +248,30 @@ $env:TEST_DATABASE_URL="postgresql+psycopg://user:password@localhost:5432/batisw
 pytest -v
 ```
 
-> **Transparence environnement** : `pip`, `pytest`, `docker`, `psql` et PostgreSQL n'étant pas installés dans le conteneur Google AI Studio, les tests `test_api_contracts.py`, l'exécution d'Alembic contre PostgreSQL, le build Docker et le test navigateur réel d'installation PWA / mode hors ligne doivent être exécutés sur votre poste ou en CI.
+### Tests HTTP réels sur base isolée
+
+Les tests `test:http:integration` et `test:http:sync` utilisent de vraies requêtes HTTP vers FastAPI, pas un `fetch` simulé. Ils créent leurs propres entreprises et données de test. Le bootstrap refuse d'écraser une base existante et n'exécute aucune migration Alembic.
+
+```powershell
+# À la racine du dépôt, une seule fois pour initialiser une nouvelle base de test
+py scripts/http_test_bootstrap.py
+
+# Dans un second terminal, depuis backend/ (adapter le chemin si nécessaire)
+$env:DATABASE_URL="sqlite:///./test_laz_http.db"
+$env:APP_ENV="test"
+$env:JWT_SECRET_KEY="<cle-de-test-32-caracteres-minimum>"
+$env:DOCUMENT_STORAGE_PATH="./storage/test-http"
+py -3 -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+```powershell
+# À la racine, pendant que l'API de test est active
+$env:LAZ_TEST_API_URL="http://127.0.0.1:8001"
+npm run test:http:integration
+npm run test:http:sync
+```
+
+Ces scripts couvrent l'authentification et le refresh, les CRUD, les conversions, les documents, les commentaires, les paramètres, l'isolation entre entreprises, les dépendances hors ligne, les conflits et la reprise sans doublon. Ils ne doivent jamais être pointés vers une base de production.
+
+> **Limite de vérification** : le contrôle visuel réel dans un navigateur (ordinateur, tablette, smartphone et installation PWA) reste à effectuer sur un poste équipé d'un navigateur. Les tests HTTP et les tests automatisés ne le remplacent pas.
 

@@ -4,7 +4,8 @@
 
 import { icon } from './icons.js';
 import { openModal, showToast } from './ui.js';
-import { syncPendingOperations, getSyncQueue } from './store.js';
+import { syncPendingOperations, getSyncQueue, hydrateRemoteWorkspace } from './store.js';
+import { checkApiHealth } from './api.js';
 
 let deferredPrompt = null;
 let isInstalled = false;
@@ -39,10 +40,26 @@ export function initPWA(onStatusChange) {
   const refreshOnline = async () => {
     updateOfflineBanner();
     onStatusChange?.();
-    if (navigator.onLine && getSyncQueue().length > 0) {
-      const res = await syncPendingOperations();
-      if (res.synced > 0) {
-        showToast(`${res.synced} opération(s) synchronisée(s).`);
+    if (navigator.onLine) {
+      try {
+        const health = await checkApiHealth();
+        if (!health.reachable) return;
+        if (getSyncQueue().length > 0) {
+          const res = await syncPendingOperations();
+          if (res.synced > 0) {
+            showToast(`${res.synced} opération(s) synchronisée(s).`);
+          }
+          if (res.deferred > 0) {
+            showToast(`${res.deferred} opération(s) hors ligne restent en attente ou en conflit.`, 'error');
+          }
+        }
+        const hydration = await hydrateRemoteWorkspace();
+        const errorCount = Object.keys(hydration.errors || {}).length;
+        if (errorCount > 0) {
+          showToast(`Hydratation FastAPI partielle : ${errorCount} module(s) en erreur.`, 'error');
+        }
+      } catch (error) {
+        showToast(`Synchronisation impossible : ${error.message}`, 'error');
       }
     }
   };

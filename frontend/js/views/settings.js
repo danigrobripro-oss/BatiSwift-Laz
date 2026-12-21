@@ -140,9 +140,9 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
       const tp = state.company.docTemplate;
       body = panel(
         'Modèles de devis & factures',
-        'Le logo officiel SVG sera intégré dès qu’il sera fourni dans frontend/assets/.',
+        'Le symbole officiel BâtiSwift est utilisé dans les documents au format SVG.',
         `<form id="tplForm" class="laz-form-grid">
-          <label class="laz-field"><span>Couleur d’accent</span><input name="accentColor" type="color" value="${esc(tp.accentColor || '#7138D5')}"></label>
+          <label class="laz-field"><span>Couleur d’accent</span><input name="accentColor" type="color" value="${esc(tp.accentColor || '#2C1B38')}"></label>
           <label class="laz-field"><span>En-tête court</span><input name="headerNote" value="${esc(tp.headerNote || '')}"></label>
           <label class="laz-field laz-field-full"><span>Conditions de paiement</span><input name="paymentTerms" value="${esc(tp.paymentTerms || '')}"></label>
           <label class="laz-field laz-field-full"><span>Mentions & pied de document</span><textarea name="footerNote" rows="3">${esc(tp.footerNote || '')}</textarea></label>
@@ -172,10 +172,10 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
         )}
         ${panel(
           'Gestion des données locales (aperçu)',
-          'Passez à un espace totalement vierge ou rechargez le jeu d’aperçu.',
+          'Partez sur un espace vierge ou chargez explicitement un jeu de données fictives de démonstration.',
           `<div class="onboarding-actions">
             <button type="button" class="button button-secondary" id="resetEmptyBtn">Vider vers un espace vierge</button>
-            <button type="button" class="button button-secondary" id="resetDemoBtn">Recharger les données d’aperçu</button>
+            <button type="button" class="button button-secondary" id="resetDemoBtn">Charger les données fictives de démonstration</button>
           </div>`
         )}
       `;
@@ -183,7 +183,7 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
       body = `
         ${panel(
           'File d’attente hors connexion',
-          `${queue.length} opération(s) en attente de synchronisation vers /api/v1/sync/push.`,
+          `${queue.length} opération(s) dans la file de synchronisation REST.`,
           `<div class="form-actions"><button type="button" class="button button-primary" id="syncNowBtn">${icon('sync', 14)} Synchroniser maintenant</button></div>
           ${dataTable(
             ['Type', 'Action', 'ID', 'Horodatage', 'Statut'],

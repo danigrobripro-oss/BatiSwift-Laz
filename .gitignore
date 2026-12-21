@@ -26,3 +26,4 @@ Thumbs.db
 .vscode/
 .idea/
 test_laz.db
+test_laz_http.db

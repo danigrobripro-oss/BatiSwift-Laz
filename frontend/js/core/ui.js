@@ -26,11 +26,10 @@ export function statusBadge(label) {
   return `<span class="laz-status ${cls}">${esc(text)}</span>`;
 }
 
-export function pageShell(eyebrow, title, subtitle, actionsHtml = '') {
+export function pageShell(_eyebrow, title, subtitle, actionsHtml = '') {
   return `
     <div class="page-heading">
       <div>
-        <div class="eyebrow">${esc(eyebrow)}</div>
         <h1>${esc(title)}</h1>
         ${subtitle ? `<p class="page-subtitle">${esc(subtitle)}</p>` : ''}
       </div>
@@ -104,7 +103,7 @@ export function accessDeniedState(moduleLabel) {
   `;
 }
 
-export function openModal({ title, eyebrow = 'ACTION', bodyHtml, footerHtml = '', size = 'md', onMount }) {
+export function openModal({ title, eyebrow: _eyebrow = 'ACTION', bodyHtml, footerHtml = '', size = 'md', onMount }) {
   closeModal();
   const backdrop = document.createElement('div');
   backdrop.className = 'laz-form-backdrop';
@@ -113,7 +112,6 @@ export function openModal({ title, eyebrow = 'ACTION', bodyHtml, footerHtml = ''
     <div class="laz-form-modal laz-modal-${esc(size)}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="modal-heading">
         <div>
-          <span class="eyebrow">${esc(eyebrow)}</span>
           <h2>${esc(title)}</h2>
         </div>
         <button type="button" class="icon-button" data-modal-close aria-label="Fermer">${icon('close', 18)}</button>

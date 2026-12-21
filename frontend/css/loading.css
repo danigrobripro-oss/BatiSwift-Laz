@@ -1,0 +1,120 @@
+/* Animations officielles BâtiSwift — références loading-references */
+:root {
+  --lzw-bg: #f4f4f5;
+  --lzw-ink: #2c1b38;
+  --lzw-graphite: #4a4a51;
+  --bsl-color: #2c1b38;
+  --bsl-backdrop: rgba(244, 244, 245, .92);
+  --bsl-size: 96px;
+  --bsl-size-local: 56px;
+  --bsl-turn: 1.5s;
+}
+
+.lzw {
+  --lzw-duration: 2900ms;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--lzw-logo) * .12);
+  overflow: hidden;
+  touch-action: none;
+  background: var(--lzw-bg);
+  animation: lzw-exit var(--lzw-fade, 350ms) linear var(--lzw-fade-delay, 4590ms) both;
+}
+.lzw:focus { outline: none; }
+.lzw-logo {
+  width: var(--lzw-logo);
+  height: auto;
+  overflow: visible;
+  animation: lzw-recede var(--lzw-duration) linear both;
+}
+.lzw-base { animation: lzw-base var(--lzw-duration) linear both; }
+.lzw-arrow { animation: lzw-arrow var(--lzw-duration) linear both; }
+.lzw-word {
+  width: calc(var(--lzw-logo) * .82);
+  height: auto;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lzw-p {
+  stroke: var(--lzw-graphite);
+  stroke-width: 4.2;
+  stroke-dasharray: 1 2;
+  stroke-dashoffset: 1;
+  animation: lzw-write var(--d, 300ms) cubic-bezier(.4, .1, .45, 1) calc(var(--lzw-word-delay, 2670ms) + var(--t, 0ms)) forwards;
+}
+.lzw-p2 { stroke: #8a8a93; stroke-width: 2; transform: translate(.9px, .7px); }
+
+@keyframes lzw-base {
+  0% { opacity: 0; transform: translate(-175px, 175px); animation-timing-function: cubic-bezier(.2, .7, .2, 1); }
+  24%, 30% { opacity: 1; transform: translate(-95px, 95px); animation-timing-function: cubic-bezier(.65, 0, .2, 1); }
+  62%, 100% { opacity: 1; transform: none; }
+}
+@keyframes lzw-arrow {
+  0% { opacity: 0; transform: translate(175px, -175px); animation-timing-function: cubic-bezier(.2, .7, .2, 1); }
+  24%, 30% { opacity: 1; transform: translate(95px, -95px); animation-timing-function: cubic-bezier(.65, 0, .2, 1); }
+  62%, 100% { opacity: 1; transform: none; }
+}
+@keyframes lzw-recede {
+  0%, 76% { transform: scale(1); animation-timing-function: cubic-bezier(.5, 0, .2, 1); }
+  92%, 100% { transform: scale(.86); }
+}
+@keyframes lzw-write { to { stroke-dashoffset: 0; } }
+@keyframes lzw-exit { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+@keyframes lzw-hold { 0%, 70% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+.lzw-reduced { animation: lzw-hold 900ms linear both; }
+.lzw-reduced .lzw-logo,
+.lzw-reduced .lzw-base,
+.lzw-reduced .lzw-arrow { animation: none; }
+.lzw-reduced .lzw-p { animation: none; stroke-dashoffset: 0; }
+
+.bsl-arrow {
+  display: inline-block;
+  width: var(--bsl-size);
+  height: var(--bsl-size);
+  color: var(--bsl-color);
+  line-height: 0;
+  animation: bsl-turn var(--bsl-turn) linear infinite;
+}
+.bsl-arrow svg { width: 48%; height: 48%; display: block; margin: 0 auto; transform: rotate(45deg); }
+.bsl { display: grid; place-items: center; animation: bsl-in .18s ease-out both; }
+.bsl-page { position: fixed; inset: 0; z-index: 2147482000; background: var(--bsl-backdrop); }
+.bsl-local { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.bsl-local .bsl-arrow { width: var(--bsl-size-local); height: var(--bsl-size-local); }
+.bsl-host { position: relative; }
+.bsl-out { pointer-events: none; animation: bsl-in .18s ease-in reverse both; }
+.bsl-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@keyframes bsl-turn { to { transform: rotate(360deg); } }
+@keyframes bsl-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bsl-pulse { 50% { opacity: .4; } }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bsl-color: #c7b3dc;
+    --bsl-backdrop: rgba(28, 27, 31, .92);
+  }
+}
+:root[data-theme="dark"], .dark {
+  --bsl-color: #c7b3dc;
+  --bsl-backdrop: rgba(28, 27, 31, .92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lzw { animation: lzw-hold 900ms linear both; }
+  .lzw-logo, .lzw-base, .lzw-arrow { animation: none; }
+  .lzw-p { animation: none; stroke-dashoffset: 0; }
+  .bsl-arrow { animation: bsl-pulse 2s ease-in-out infinite; }
+}

@@ -5,9 +5,11 @@
 import { esc, initials } from './core/security.js';
 import { t, formatRelativeTime } from './core/i18n.js';
 import { icon } from './core/icons.js';
-import { api, checkApiHealth, getApiStatus, subscribeApiStatus } from './core/api.js';
+import { api, checkApiHealth, getApiStatus, setAccessToken, setRefreshHandler, subscribeApiStatus } from './core/api.js';
 import {
   initStore,
+  hydrateRemoteWorkspace,
+  syncPendingOperations,
   getState,
   subscribe,
   visibleProjects,
@@ -17,6 +19,7 @@ import {
 } from './core/store.js';
 import { initPWA, triggerInstall } from './core/pwa.js';
 import { openModal, closeModal, showToast, contactName, projectName } from './core/ui.js';
+import { loader, playWelcome } from './core/loading.js';
 
 import { renderDashboard } from './views/dashboard.js';
 import { renderContacts, openContactForm } from './views/contacts.js';
@@ -54,6 +57,7 @@ const PAGE_LABELS = {
 
 let currentPage = 'dashboard';
 let currentParams = {};
+let navigationSeq = 0;
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -77,16 +81,23 @@ function updateChrome() {
   if (userAvatar) userAvatar.textContent = initials(state.session?.name);
   if (topAvatar) topAvatar.textContent = initials(state.session?.name);
 
-  // Mode badge honnête (FastAPI vs aperçu local)
+  // Mode badge honnête (FastAPI, cache local et erreurs partielles)
   const modeBanner = $('#apiModeBanner');
   if (modeBanner) {
+    const remoteErrorCount = Object.keys(state.meta?.remoteErrors || {}).length;
+    const pendingNote = state.meta?.dataSource === 'local-pending'
+      ? ' · Modifications locales en attente de synchronisation'
+      : '';
     if (apiStatus.mode === 'fastapi') {
-      modeBanner.className = 'mode-banner mode-live';
-      modeBanner.innerHTML = `${icon('check', 13)} <span>${esc(t('preview_banner_api_on'))} (${esc(apiStatus.baseUrl)})</span>`;
+      modeBanner.className = `mode-banner ${remoteErrorCount > 0 ? 'mode-local' : 'mode-live'}`;
+      const remoteNote = remoteErrorCount > 0
+        ? ` · ${remoteErrorCount} module(s) en erreur ou utilisant le cache local`
+        : '';
+      modeBanner.innerHTML = `${icon(remoteErrorCount > 0 ? 'alert' : 'check', 13)} <span>${esc(t('preview_banner_api_on'))} (${esc(apiStatus.baseUrl)})${esc(remoteNote)}${esc(pendingNote)}</span>`;
     } else {
       modeBanner.className = 'mode-banner mode-local';
-      const demoNote = state.meta?.isDemoData ? ' · Jeu d’aperçu local modifiable (non enregistré en PostgreSQL)' : '';
-      modeBanner.innerHTML = `${icon('alert', 13)} <span>${esc(t('preview_banner_api_off'))}${esc(demoNote)}</span> <button type="button" class="text-button" data-page="settings">${esc(t('configure_api'))}</button>`;
+      const demoNote = state.meta?.isDemoData ? ' · Données fictives de démonstration, non enregistrées dans PostgreSQL' : '';
+      modeBanner.innerHTML = `${icon('alert', 13)} <span>${esc(t('preview_banner_api_off'))}${esc(demoNote)}${esc(pendingNote)}</span> <button type="button" class="text-button" data-page="settings">${esc(t('configure_api'))}</button>`;
     }
   }
 
@@ -121,13 +132,21 @@ function updateChrome() {
   }
 }
 
-function navigate(page, params = {}) {
+async function navigate(page, params = {}) {
   const target = PAGE_LABELS[page] ? page : 'dashboard';
   currentPage = target;
   currentParams = params || {};
 
   const container = $('#pageContent');
   if (!container) return;
+
+  const navigationId = ++navigationSeq;
+  const pageLoad = loader.show({ delay: 80, min: 160, label: `Chargement : ${PAGE_LABELS[target] || target}` });
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+  if (navigationId !== navigationSeq) {
+    pageLoad.hide();
+    return;
+  }
 
   const ctx = {
     navigate,
@@ -143,7 +162,8 @@ function navigate(page, params = {}) {
     },
   };
 
-  switch (target) {
+  try {
+    switch (target) {
     case 'dashboard': renderDashboard(container, ctx); break;
     case 'commercial': renderCommercial(container, ctx); break;
     case 'quotes': renderQuotes(container, ctx); break;
@@ -162,6 +182,9 @@ function navigate(page, params = {}) {
     case 'settings': renderSettings(container, ctx); break;
     case 'help': renderHelp(container, ctx); break;
     default: renderDashboard(container, ctx);
+    }
+  } finally {
+    pageLoad.hide();
   }
 
   // Active nav highlighting
@@ -325,13 +348,29 @@ function hydrateIcons() {
 }
 
 async function bootstrap() {
+  playWelcome({ once: true });
   hydrateIcons();
+  setRefreshHandler(async () => {
+    try {
+      const refreshed = await api.auth.refresh();
+      setAccessToken(refreshed.access_token);
+      return true;
+    } catch {
+      setAccessToken(null);
+      return false;
+    }
+  });
   await initStore();
   subscribe(() => updateChrome());
   subscribeApiStatus(() => updateChrome());
 
   if (getApiStatus().configured) {
-    checkApiHealth().catch(() => {});
+    checkApiHealth()
+      .then(() => {
+        if (!getApiStatus().authenticated) return undefined;
+        return hydrateRemoteWorkspace().then(() => syncPendingOperations());
+      })
+      .catch(() => {});
   }
 
   initPWA(() => updateChrome());

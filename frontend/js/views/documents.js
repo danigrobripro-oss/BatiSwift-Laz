@@ -5,6 +5,7 @@
  */
 
 import { esc, safeUrl } from '../core/security.js';
+import { api } from '../core/api.js';
 import { formatDate } from '../core/i18n.js';
 import { icon } from '../core/icons.js';
 import {
@@ -62,6 +63,7 @@ export function renderDocuments(container) {
           <td>${esc(formatDate(d.uploadedAt))}</td>
           <td class="cell-actions">
             ${extUrl ? `<a class="text-button" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">${icon('link', 13)} Ouvrir</a>` : ''}
+            ${d.server === true && d.source !== 'external' ? `<button type="button" class="text-button" data-download-doc="${esc(d.id)}">${icon('download', 13)} Télécharger</button>` : ''}
             <button type="button" class="text-button" data-link-doc="${esc(d.id)}">Rattacher</button>
             <button type="button" class="icon-button" data-del-doc="${esc(d.id)}">${icon('trash', 14)}</button>
           </td>
@@ -82,7 +84,7 @@ export function renderDocuments(container) {
       </div>
       <div class="notice-box">
         <strong>Stockage séparé</strong>
-        <p>En mode aperçu local, seules les métadonnées des fichiers importés sont conservées (aucun binaire lourd dans la base). Le stockage fichier/S3 réel est configuré côté backend FastAPI.</p>
+        <p>En mode aperçu local, seules les métadonnées des fichiers importés sont conservées. En ligne, les fichiers sont téléversés via FastAPI ; le stockage fichier/S3 est configuré côté backend.</p>
       </div>
       ${panel(
         'Tous les documents',
@@ -107,6 +109,7 @@ export function renderDocuments(container) {
           type: file.type.startsWith('image/') ? 'Photo chantier' : 'Document',
           source: 'local',
           sizeLabel: `${kb} Ko (métadonnée locale)`,
+          file,
           links: [],
         });
         added += 1;
@@ -196,6 +199,26 @@ export function renderDocuments(container) {
             });
           },
         });
+      });
+    });
+
+    container.querySelectorAll('[data-download-doc]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const documentId = button.dataset.downloadDoc;
+        try {
+          const blob = await api.documents.download(documentId);
+          const documentName = state.documents.find((item) => item.id === documentId)?.name || 'document';
+          const objectUrl = URL.createObjectURL(blob);
+          const link = window.document.createElement('a');
+          link.href = objectUrl;
+          link.download = documentName;
+          window.document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        } catch (error) {
+          showToast(error.message || 'Téléchargement impossible.', 'error');
+        }
       });
     });
 

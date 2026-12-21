@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy.exc import IntegrityError
 
 from app.api.v1 import api_router
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.core.security import decode_access_token
+from app.db.session import SessionLocal
+from app.models.pro_integration import IdempotencyKey
 
 logger = logging.getLogger("batiswift.laz")
 
@@ -33,7 +40,7 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "Idempotency-Key"],
     )
 
     @app.exception_handler(AppError)
@@ -46,6 +53,156 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=500,
             content={"error": {"code": "INTERNAL_ERROR", "message": "Une erreur interne est survenue."}},
+        )
+
+    @app.middleware("http")
+    async def idempotency_middleware(request: Request, call_next):  # type: ignore[no-untyped-def]
+        """Réutilise les réponses des mutations rejouées avec la même clé d'opération.
+
+        La clé est limitée à l'utilisateur et à l'entreprise du jeton Bearer. Une
+        requête en cours n'est jamais exécutée une seconde fois : le client conserve
+        son opération et peut la réconcilier sans créer de doublon.
+        """
+        key = request.headers.get("Idempotency-Key", "").strip()
+        if not key or request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return await call_next(request)
+        if request.url.path.startswith("/api/v1/auth/"):
+            return await call_next(request)
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            return await call_next(request)
+        try:
+            token = decode_access_token(authorization[7:])
+        except Exception:
+            # La route d'authentification reste responsable du refus du jeton.
+            return await call_next(request)
+        user_id = token.get("sub")
+        company_id = token.get("cid")
+        if not user_id or not company_id:
+            return await call_next(request)
+
+        body = await request.body()
+        endpoint = f"{request.method} {request.url.path}?{request.url.query}"
+        scoped_key = hashlib.sha256(f"{user_id}|{company_id}|{key}|{endpoint}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256()
+        digest.update(endpoint.encode("utf-8"))
+        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+            # La boundary multipart change à chaque nouvelle tentative. La clé d'opération
+            # identifie alors à elle seule la charge utile, sans réutiliser une boundary.
+            digest.update(key.encode("utf-8"))
+        else:
+            digest.update(body)
+        request_hash = digest.hexdigest()
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(hours=24)
+
+        def cached_response(entry: IdempotencyKey) -> Response:
+            if entry.response_status == 425:
+                return JSONResponse(
+                    status_code=425,
+                    content={"error": {
+                        "code": "IDEMPOTENCY_IN_PROGRESS",
+                        "message": "La mutation précédente est encore en cours ; aucune nouvelle exécution n'a été lancée.",
+                    }},
+                )
+            try:
+                envelope = json.loads(entry.response_body)
+                return Response(
+                    content=envelope["body"],
+                    status_code=entry.response_status,
+                    media_type=envelope.get("content_type", "application/json"),
+                )
+            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": {
+                        "code": "IDEMPOTENCY_CONFLICT",
+                        "message": "Le résultat idempotent stocké est illisible.",
+                    }},
+                )
+
+        db = SessionLocal()
+        try:
+            entry = db.get(IdempotencyKey, scoped_key)
+            # Ne pas supprimer une entrée expirée : une file hors ligne peut être
+            # rejouée après 24 h et une suppression recréerait un doublon.
+            if entry:
+                if entry.request_hash != request_hash:
+                    return JSONResponse(
+                        status_code=409,
+                        content={"error": {
+                            "code": "IDEMPOTENCY_CONFLICT",
+                            "message": "Cette clé a déjà été utilisée avec une autre requête.",
+                        }},
+                    )
+                return cached_response(entry)
+            db.add(IdempotencyKey(
+                key=scoped_key,
+                endpoint=endpoint[:255],
+                user_id=user_id,
+                company_id=company_id,
+                request_hash=request_hash,
+                response_status=425,
+                response_body=json.dumps({"processing": True}),
+                created_at=now,
+                expires_at=expires_at,
+            ))
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            entry = db.get(IdempotencyKey, scoped_key)
+            if entry is None:
+                raise
+            if entry.request_hash != request_hash:
+                return JSONResponse(
+                    status_code=409,
+                    content={"error": {
+                        "code": "IDEMPOTENCY_CONFLICT",
+                        "message": "Cette clé a déjà été utilisée avec une autre requête.",
+                    }},
+                )
+            return cached_response(entry)
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+        async def receive() -> dict[str, object]:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        response = await call_next(Request(request.scope, receive))
+        response_body = b"".join([chunk async for chunk in response.body_iterator])
+        content_type = response.headers.get("content-type", "application/json")
+
+        db = SessionLocal()
+        try:
+            entry = db.get(IdempotencyKey, scoped_key)
+            if entry:
+                if response.status_code >= 400 or not content_type.startswith("application/json"):
+                    # Une erreur ou une réponse non JSON n'est pas rejouée comme un succès.
+                    db.delete(entry)
+                else:
+                    entry.response_status = response.status_code
+                    entry.response_body = json.dumps({
+                        "content_type": content_type,
+                        "body": response_body.decode("utf-8"),
+                    }, ensure_ascii=False)
+                    entry.expires_at = expires_at
+                db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+        headers = dict(response.headers)
+        headers.pop("content-length", None)
+        return Response(
+            content=response_body,
+            status_code=response.status_code,
+            headers=headers,
+            media_type=content_type.split(";", 1)[0],
         )
 
     @app.get("/health", tags=["Santé"])
