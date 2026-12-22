@@ -1,3 +1,5 @@
+# Exclure les secrets et données locales de l'image Docker (contexte backend/).
+# Les migrations (alembic/) et le code source sont TOUJOURS inclus.
 .env
 .env.*
 !.env.example
