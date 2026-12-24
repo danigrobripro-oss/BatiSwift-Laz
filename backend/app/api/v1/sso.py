@@ -209,7 +209,11 @@ def _redirect_app(settings: Settings, **params: str) -> RedirectResponse:
 
 
 def _redirect_error(settings: Settings, reason: str) -> RedirectResponse:
-    return _redirect_app(settings, sso="error", reason=reason)
+    # Les erreurs de connexion sont affichées sur la page de connexion dédiée,
+    # avec un message explicite et un nouveau bouton « Se connecter avec BâtiSwift ».
+    base = settings.app_base_url.rstrip("/")
+    query = urlencode({"sso": "error", "reason": reason})
+    return RedirectResponse(f"{base}/connexion.html?{query}", status_code=302)
 
 
 def _ensure_default_workspace(db: Session, user: User) -> None:
@@ -384,6 +388,11 @@ def sso_callback(
 
     # 2) E-mail correspondant à un compte Laz EXISTANT : AUCUNE liaison
     # automatique. Pending link + confirmation explicite obligatoire.
+    # L'e-mail n'est utilisé (liaison ou création) que s'il est VÉRIFIÉ par
+    # le fournisseur, de façon cohérente avec le flux BâtiSwift central.
+    # La connexion directe par sub (cas 1) ci-dessus n'en dépend pas.
+    if email and claims.get("email_verified") is not True:
+        return _redirect_error(settings, "email_unverified")
     if email:
         existing = db.scalar(select(User).where(User.email == email))
         if existing is not None:

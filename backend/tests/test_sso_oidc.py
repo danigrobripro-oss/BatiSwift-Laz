@@ -136,6 +136,7 @@ class FakeOidcProvider:
                     "aud": provider.client_id,
                     "sub": provider.next_sub,
                     "email": provider.next_email,
+                    "email_verified": True,
                     "name": provider.next_name,
                     "nonce": code["nonce"],
                     "iat": now,
@@ -601,6 +602,54 @@ def test_existing_email_already_linked_to_other_subject_conflict(client, db_sess
 
 
 # ---------------------------------------------------------------------------
+# E-mail non vérifié : aucune liaison ni création sur un e-mail non certifié
+# ---------------------------------------------------------------------------
+
+
+def test_unverified_email_existing_account_is_not_linked(client, db_session, oidc_provider, sso_settings):
+    user = _create_user(db_session, "unverified@example.com")
+    oidc_provider.next_sub = "sub-unverified-1"
+    oidc_provider.next_email = "unverified@example.com"
+    oidc_provider.claim_overrides = {"email_verified": False}
+
+    location = _run_sso_flow(client, oidc_provider)
+    params = dict(parse_qsl(urlparse(location).query))
+    assert params.get("sso") == "error"
+    assert params.get("reason") == "email_unverified"
+    assert "link=" not in location  # aucun pending link émis
+    db_session.expire_all()
+    assert db_session.get(User, user.id).ecosystem_subject is None
+
+
+def test_unverified_email_new_identity_creates_nothing(client, db_session, oidc_provider, sso_settings):
+    oidc_provider.next_sub = "sub-unverified-2"
+    oidc_provider.next_email = "new-unverified@example.com"
+    oidc_provider.claim_overrides = {"email_verified": False}
+
+    location = _run_sso_flow(client, oidc_provider)
+    params = dict(parse_qsl(urlparse(location).query))
+    assert params.get("sso") == "error"
+    assert params.get("reason") == "email_unverified"
+    assert (
+        db_session.scalar(select(User).where(User.email == "new-unverified@example.com"))
+        is None
+    )
+
+
+def test_linked_subject_still_connects_without_verified_email(client, db_session, oidc_provider, sso_settings):
+    # La connexion directe par sub (compte déjà lié) ne dépend pas de l'e-mail.
+    _create_user(
+        db_session, "linked-no-verified@example.com", ecosystem_subject="sub-linked-1"
+    )
+    oidc_provider.next_sub = "sub-linked-1"
+    oidc_provider.next_email = "linked-no-verified@example.com"
+    oidc_provider.claim_overrides = {"email_verified": False}
+
+    location = _run_sso_flow(client, oidc_provider)
+    assert location == "http://localhost:3000/?sso=success", location
+
+
+# ---------------------------------------------------------------------------
 # Refus systématiques : state, signature, iss, aud, exp, nonce, échange
 # ---------------------------------------------------------------------------
 
@@ -612,6 +661,8 @@ def test_callback_rejects_unknown_state(client, oidc_provider, sso_settings):
         follow_redirects=False,
     )
     assert resp.status_code == 302
+    # Les erreurs de connexion sont affichées sur la page de connexion dédiée.
+    assert urlparse(resp.headers["location"]).path == "/connexion.html"
     params = dict(parse_qsl(urlparse(resp.headers["location"]).query))
     assert params.get("sso") == "error"
     assert params.get("reason") == "invalid_state"

@@ -41,6 +41,10 @@ et que la configuration OIDC est incomplète (voir `validate_production_config`)
 
 ## Liaison des comptes (jamais sur le seul e-mail)
 
+- L'e-mail de l'ID token n'est utilisé pour une liaison ou une création que si
+  `email_verified` est vrai (cohérent avec le flux BâtiSwift central) ;
+  sinon le callback refuse avec `reason=email_unverified`. La connexion
+  directe par `sub` déjà lié ne dépend pas de l'e-mail.
 - `sub` OIDC déjà connu (`User.ecosystem_subject`) → connexion directe.
 - E-mail correspondant à un compte Laz **existant sans** subject → **aucune
   liaison automatique** : un lien de confirmation est émis (valable 30 min) et la
