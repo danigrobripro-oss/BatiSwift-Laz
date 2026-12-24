@@ -34,6 +34,7 @@ const SSO_ERROR_MESSAGES = {
   account_conflict: 'Ce compte est déjà lié à une autre identité BâtiSwift.',
   account_disabled: 'Ce compte est désactivé.',
   email_missing: 'Le fournisseur BâtiSwift n’a pas fourni d’e-mail pour ce compte.',
+  email_not_verified: 'L’e-mail du compte BâtiSwift n’est pas vérifié. Vérifiez votre e-mail puis réessayez.',
 };
 
 /**

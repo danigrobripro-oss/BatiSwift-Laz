@@ -52,6 +52,7 @@ class FakeOidcProvider:
         self.next_email = "user@example.com"
         self.next_name = "Utilisateur Test"
         self.claim_overrides: dict = {}
+        self.omitted_claims: set[str] = set()
         self.use_foreign_signing_key = False  # signe avec une clé absente des JWKS
         self.reject_code_verifier = False  # force un refus du token endpoint
         self.codes: dict[str, dict] = {}
@@ -136,12 +137,15 @@ class FakeOidcProvider:
                     "aud": provider.client_id,
                     "sub": provider.next_sub,
                     "email": provider.next_email,
+                    "email_verified": True,
                     "name": provider.next_name,
                     "nonce": code["nonce"],
                     "iat": now,
                     "exp": now + 300,
                 }
                 claims.update(provider.claim_overrides)
+                for claim in provider.omitted_claims:
+                    claims.pop(claim, None)
                 key = provider.foreign_private_key if provider.use_foreign_signing_key else provider.private_key
                 id_token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": provider.kid})
                 self._json({"access_token": "sim-access", "token_type": "Bearer", "id_token": id_token})
@@ -410,6 +414,68 @@ def test_full_flow_linked_user_without_workspace_gets_default_company(client, db
     refresh = client.post("/api/v1/auth/refresh")
     assert refresh.status_code == 200, refresh.text
     assert refresh.json()["access_token"]
+
+
+@pytest.mark.parametrize("verified", [False, "true", 1, None])
+def test_callback_rejects_unverified_email_before_creating_user(
+    client, db_session, oidc_provider, sso_settings, verified
+):
+    oidc_provider.next_email = "unverified@example.com"
+    oidc_provider.claim_overrides = {"email_verified": verified}
+
+    location = _run_sso_flow(client, oidc_provider)
+    params = dict(parse_qsl(urlparse(location).query))
+    assert params.get("sso") == "error"
+    assert params.get("reason") == "email_not_verified"
+
+    db_session.expire_all()
+    assert db_session.scalar(select(User).where(User.email == "unverified@example.com")) is None
+    assert db_session.scalars(select(Company)).all() == []
+
+
+def test_callback_rejects_missing_email_verified(client, db_session, oidc_provider, sso_settings):
+    oidc_provider.next_email = "missing-verified@example.com"
+    oidc_provider.omitted_claims = {"email_verified"}
+
+    location = _run_sso_flow(client, oidc_provider)
+    params = dict(parse_qsl(urlparse(location).query))
+    assert params.get("sso") == "error"
+    assert params.get("reason") == "email_not_verified"
+
+    db_session.expire_all()
+    assert db_session.scalar(select(User).where(User.email == "missing-verified@example.com")) is None
+
+
+def test_existing_email_unverified_does_not_start_link(client, db_session, oidc_provider, sso_settings):
+    user = _create_user(db_session, "unverified-link@example.com")
+    oidc_provider.next_sub = "sub-unverified-link"
+    oidc_provider.next_email = "unverified-link@example.com"
+    oidc_provider.claim_overrides = {"email_verified": False}
+
+    location = _run_sso_flow(client, oidc_provider)
+    params = dict(parse_qsl(urlparse(location).query))
+    assert params.get("sso") == "error"
+    assert params.get("reason") == "email_not_verified"
+    assert "link" not in params
+
+    db_session.expire_all()
+    assert db_session.get(User, user.id).ecosystem_subject is None
+
+
+@pytest.mark.parametrize(
+    "configured_suffix,claim_suffix",
+    [("", "/"), ("/", "")],
+    ids=["claim_slash", "configured_slash"],
+)
+def test_full_flow_accepts_optional_issuer_trailing_slash(
+    client, oidc_provider, sso_settings, configured_suffix, claim_suffix
+):
+    sso_settings.oidc_issuer = oidc_provider.issuer + configured_suffix
+    oidc_provider.next_email = "issuer-slash@example.com"
+    oidc_provider.claim_overrides = {"iss": oidc_provider.issuer + claim_suffix}
+
+    location = _run_sso_flow(client, oidc_provider)
+    assert location == "http://localhost:3000/?sso=success", location
 
 
 # ---------------------------------------------------------------------------
