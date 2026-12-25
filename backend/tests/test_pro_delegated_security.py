@@ -464,20 +464,19 @@ def test_authorize_and_token_enforce_client_allowlist(client, pro_server_setting
     assert token.json()["error"]["code"] == "INVALID_CLIENT"
 
 
-def test_server_auth_rate_limit_is_bounded(monkeypatch):
+def test_server_auth_rate_limit_is_bounded(db_session, monkeypatch):
     from types import SimpleNamespace
 
     from app.api.v1 import pro_integration
+    from app.core.config import get_settings
 
-    monkeypatch.setattr(pro_integration, "_SERVER_AUTH_RATE_LIMIT", 2)
-    pro_integration._server_auth_attempts.clear()
+    # Le rate limit est adossé à la base (table pro_server_auth_rate_limits),
+    # partagé entre workers : on borne la limite via les settings.
+    monkeypatch.setattr(get_settings(), "pro_server_auth_rate_limit", 2)
     request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
-    try:
-        pro_integration._enforce_server_auth_rate_limit(request, "batiswift-pro")
-        pro_integration._enforce_server_auth_rate_limit(request, "batiswift-pro")
-        with pytest.raises(AppError) as exc:
-            pro_integration._enforce_server_auth_rate_limit(request, "batiswift-pro")
-        assert exc.value.status_code == 429
-        assert exc.value.detail["code"] == "RATE_LIMITED"
-    finally:
-        pro_integration._server_auth_attempts.clear()
+    pro_integration._enforce_server_auth_rate_limit(db_session, request, "batiswift-pro")
+    pro_integration._enforce_server_auth_rate_limit(db_session, request, "batiswift-pro")
+    with pytest.raises(AppError) as exc:
+        pro_integration._enforce_server_auth_rate_limit(db_session, request, "batiswift-pro")
+    assert exc.value.status_code == 429
+    assert exc.value.detail["code"] == "RATE_LIMITED"

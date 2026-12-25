@@ -51,8 +51,8 @@ def test_graphe_migrations_coherent_une_seule_tete() -> None:
     referenced = {down for down in revisions.values() if down is not None}
     heads = [revision for revision in revisions if revision not in referenced]
     assert len(heads) == 1, f"Graphe avec plusieurs têtes : {heads}"
-    assert heads[0] == "0003_marketplace_sync", (
-        f"Tête inattendue : {heads[0]} (0003_marketplace_sync attendu)"
+    assert heads[0] == "0004_server_auth_rate_limit", (
+        f"Tête inattendue : {heads[0]} (0004_server_auth_rate_limit attendu)"
     )
 
 
@@ -65,7 +65,7 @@ def test_discovery_alembic_heads() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "0003_marketplace_sync (head)" in result.stdout
+    assert "0004_server_auth_rate_limit (head)" in result.stdout
 
 
 def test_dockerfile_inclut_et_valide_les_migrations() -> None:
@@ -85,7 +85,7 @@ def test_script_location_independant_du_repertoire_de_travail() -> None:
     # %(here)s rend le chemin des migrations absolu, relatif à alembic.ini.
     assert "script_location = %(here)s/alembic" in ini
     # Découverte effective depuis la RACINE du dépôt (autre cwd que backend/) :
-    # alembic doit quand même trouver 0003_marketplace_sync.
+    # alembic doit quand même trouver 0004_server_auth_rate_limit.
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "heads"],
         cwd=BACKEND_DIR.parent,
@@ -94,7 +94,7 @@ def test_script_location_independant_du_repertoire_de_travail() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "0003_marketplace_sync (head)" in result.stdout
+    assert "0004_server_auth_rate_limit (head)" in result.stdout
 
 
 def test_dockerignore_exclut_secrets_mais_pas_migrations() -> None:

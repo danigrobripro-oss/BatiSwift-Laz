@@ -3,10 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from collections import deque
 from datetime import datetime, timedelta, timezone
-from threading import Lock
-from time import monotonic
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
@@ -25,6 +22,11 @@ from app.models.pro_integration import (
 )
 from app.models.tenant import Membership, User
 from app.services.audit import log_audit
+from app.services.rate_limit import (
+    SERVER_AUTH_RATE_LIMIT,
+    SERVER_AUTH_RATE_WINDOW_SECONDS,
+    enforce_server_auth_rate_limit,
+)
 
 router = APIRouter(prefix="/integrations/pro", tags=["Intégration BâtiSwift Pro"])
 
@@ -121,42 +123,23 @@ def _require_allowed_pro_client(settings, client_id: str) -> None:
         raise AppError("INVALID_CLIENT", "Identifiants client invalides.", status_code=401)
 
 
-# Limitation locale des appels server-to-server. Elle complète la validation du
-# secret et évite une amplification de tentatives sur les routes sensibles.
-_SERVER_AUTH_RATE_LIMIT = 60
-_SERVER_AUTH_RATE_WINDOW_SECONDS = 60.0
-_server_auth_attempts: dict[tuple[str, str], deque[float]] = {}
-_server_auth_lock = Lock()
-_server_auth_last_cleanup = 0.0
-
-
-def _enforce_server_auth_rate_limit(request: Request, client_id: str) -> None:
-    global _server_auth_last_cleanup
+# Limitation des appels server-to-server, partagée entre workers : le compteur
+# est une ligne en base PostgreSQL (table pro_server_auth_rate_limits),
+# incrémentée atomiquement par UPSERT avec expiration de fenêtre. Voir
+# app.services.rate_limit. Elle complète la validation du secret et évite une
+# amplification de tentatives sur les routes sensibles.
+def _enforce_server_auth_rate_limit(db: Session, request: Request, client_id: str) -> None:
+    settings = get_settings()
     remote = request.client.host if request.client else "unknown"
-    key = (remote, client_id)
-    now = monotonic()
-    with _server_auth_lock:
-        cutoff = now - _SERVER_AUTH_RATE_WINDOW_SECONDS
-        if now - _server_auth_last_cleanup >= _SERVER_AUTH_RATE_WINDOW_SECONDS:
-            for stale_key, stale_attempts in list(_server_auth_attempts.items()):
-                while stale_attempts and stale_attempts[0] <= cutoff:
-                    stale_attempts.popleft()
-                if not stale_attempts:
-                    del _server_auth_attempts[stale_key]
-            _server_auth_last_cleanup = now
-        attempts = _server_auth_attempts.get(key)
-        if attempts is None:
-            attempts = deque()
-            _server_auth_attempts[key] = attempts
-        while attempts and attempts[0] <= cutoff:
-            attempts.popleft()
-        if len(attempts) >= _SERVER_AUTH_RATE_LIMIT:
-            raise AppError(
-                "RATE_LIMITED",
-                "Trop de tentatives d'authentification Pro. Réessayez plus tard.",
-                status_code=429,
-            )
-        attempts.append(now)
+    enforce_server_auth_rate_limit(
+        db,
+        remote,
+        client_id,
+        limit=getattr(settings, "pro_server_auth_rate_limit", SERVER_AUTH_RATE_LIMIT),
+        window_seconds=getattr(
+            settings, "pro_server_auth_rate_window_seconds", SERVER_AUTH_RATE_WINDOW_SECONDS
+        ),
+    )
 
 
 @router.get("/capabilities")
@@ -268,7 +251,7 @@ def exchange_token(
     """
     settings = get_settings()
     _require_allowed_pro_client(settings, payload.client_id)
-    _enforce_server_auth_rate_limit(request, payload.client_id)
+    _enforce_server_auth_rate_limit(db, request, payload.client_id)
     # Aucun secret codé en dur : si PRO_CLIENT_SECRET est absent/vide, l'échange est
     # refusé (503) au lieu d'accepter un secret de développement connu publiquement.
     expected_secret = getattr(settings, "pro_client_secret", None) or ""
@@ -383,7 +366,7 @@ def revoke_pro_server(
             status_code=503,
         )
     _require_allowed_pro_client(settings, payload.client_id)
-    _enforce_server_auth_rate_limit(request, payload.client_id)
+    _enforce_server_auth_rate_limit(db, request, payload.client_id)
     if not secrets.compare_digest(payload.client_secret, expected_secret):
         raise AppError("INVALID_CLIENT", "Identifiants client invalides.", status_code=401)
 

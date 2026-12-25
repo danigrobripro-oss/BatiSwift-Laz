@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     # Plusieurs identifiants peuvent être séparés par des virgules.
     pro_allowed_client_ids: str = ""
     pro_client_secret: str = ""
+    # Rate limit des appels server-to-server Pro (échange de jetons, révocation).
+    # Compteur partagé en base PostgreSQL (table pro_server_auth_rate_limits),
+    # fenêtre de `pro_server_auth_rate_window_seconds` secondes.
+    pro_server_auth_rate_limit: int = 60
+    pro_server_auth_rate_window_seconds: int = 60
     # URL publique de l'application BâtiSwift Pro, utilisée pour le lien profond
     # de connexion depuis Laz (?laz_auth_code=...&laz_company_id=...). Vide :
     # l'interface Laz affiche le code d'autorisation à saisir manuellement dans Pro.
