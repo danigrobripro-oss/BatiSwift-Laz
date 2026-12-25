@@ -4,9 +4,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import AuthContext, ensure_project_access
+from app.api.deps import AuthContext, ensure_project_access, has_context_permission
 from app.core.errors import AppError
-from app.core.permissions import has_permission
 from app.models.collaboration import Comment, SyncOperation
 from app.models.commercial import Invoice, Quote
 from app.models.crm import Contact
@@ -63,8 +62,7 @@ def _has_op_permission(ctx: AuthContext, entity_type: str, action: str) -> bool:
     if not module:
         return False
     perm_action = "delete" if action == "delete" else ("create" if action == "create" else "edit")
-    custom = ctx.company.role_permissions.get(ctx.membership.role) if isinstance(ctx.company.role_permissions, dict) else None
-    return has_permission(ctx.membership.role, module, perm_action, custom)
+    return has_context_permission(ctx, module, perm_action)
 
 
 def _validate_field_value(entity_type: str, key: str, value: Any) -> tuple[bool, Any]:

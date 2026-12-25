@@ -189,31 +189,44 @@ PRO_SCOPE_TO_MODULE: dict[str, str] = {
 }
 
 
+def _has_role_permission(ctx: AuthContext, module: str, action: str) -> bool:
+    custom_matrix = None
+    if isinstance(ctx.company.role_permissions, dict):
+        custom_matrix = ctx.company.role_permissions.get(ctx.membership.role)
+    return has_permission(ctx.membership.role, module, action, custom_matrix)
+
+
+def _has_pro_scope_permission(ctx: AuthContext, module: str, action: str) -> bool:
+    if not ctx.is_pro_delegated:
+        return True
+    allowed_actions: set[str] = set()
+    for scope in ctx.pro_scopes or []:
+        if PRO_SCOPE_TO_MODULE.get(scope) == module:
+            allowed_actions.update(PRO_SCOPE_TO_PERMISSIONS.get(scope, set()))
+    return action in allowed_actions or "admin" in allowed_actions
+
+
+def has_context_permission(ctx: AuthContext, module: str, action: str = "view") -> bool:
+    """Applique le rôle courant et, pour Pro, les scopes du jeton délégué.
+
+    Un jeton délégué ne doit jamais contourner les permissions du rôle :
+    une rétrogradation de l'utilisateur restreint donc immédiatement ses accès.
+    """
+    return _has_role_permission(ctx, module, action) and _has_pro_scope_permission(ctx, module, action)
+
+
 def require_permission(module: str, action: str = "view") -> Callable[[AuthContext], AuthContext]:
     def _dep(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
-        # Si c'est un jeton délégué Pro, vérifier les scopes
-        if ctx.is_pro_delegated:
-            scopes = ctx.pro_scopes or []
-            allowed_actions: set[str] = set()
-            for scope in scopes:
-                if PRO_SCOPE_TO_MODULE.get(scope) == module:
-                    allowed_actions.update(PRO_SCOPE_TO_PERMISSIONS.get(scope, set()))
-            if action not in allowed_actions and "admin" not in allowed_actions:
-                raise AppError(
-                    "FORBIDDEN",
-                    f"Scope Pro insuffisant pour {module}:{action}. Scopes: {scopes}",
-                    status_code=status.HTTP_403_FORBIDDEN,
-                )
-            return ctx
-
-        # Authentification utilisateur standard
-        custom_matrix = None
-        if isinstance(ctx.company.role_permissions, dict):
-            custom_matrix = ctx.company.role_permissions.get(ctx.membership.role)
-        if not has_permission(ctx.membership.role, module, action, custom_matrix):
+        if not _has_role_permission(ctx, module, action):
             raise AppError(
                 "FORBIDDEN",
                 f"Permission insuffisante ({module}:{action}).",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+        if not _has_pro_scope_permission(ctx, module, action):
+            raise AppError(
+                "FORBIDDEN",
+                f"Scope Pro insuffisant pour {module}:{action}.",
                 status_code=status.HTTP_403_FORBIDDEN,
             )
         return ctx

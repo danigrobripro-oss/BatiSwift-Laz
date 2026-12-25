@@ -7,8 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.api.deps import AuthContext, filter_visible_project_ids, require_permission
-from app.core.permissions import has_permission
+from app.api.deps import AuthContext, filter_visible_project_ids, has_context_permission, require_permission
 from app.db.session import get_db
 from app.models.commercial import Invoice, Quote
 from app.models.crm import Contact
@@ -22,8 +21,7 @@ router = APIRouter(prefix="/dashboard", tags=["Tableau de bord"])
 
 
 def _can_view(ctx: AuthContext, module: str) -> bool:
-    custom = ctx.company.role_permissions.get(ctx.membership.role) if isinstance(ctx.company.role_permissions, dict) else None
-    return has_permission(ctx.membership.role, module, "view", custom)
+    return has_context_permission(ctx, module, "view")
 
 
 @router.get("/summary")
@@ -32,10 +30,14 @@ def dashboard_summary(
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     visible_ids = filter_visible_project_ids(db, ctx)
+    can_view_projects = _can_view(ctx, "projects")
+    can_view_planning = _can_view(ctx, "planning")
 
-    projects = db.scalars(select(Project).where(Project.company_id == ctx.company.id)).all()
-    if visible_ids is not None:
-        projects = [p for p in projects if p.id in visible_ids]
+    projects = []
+    if can_view_projects:
+        projects = db.scalars(select(Project).where(Project.company_id == ctx.company.id)).all()
+        if visible_ids is not None:
+            projects = [p for p in projects if p.id in visible_ids]
     active_projects = [p for p in projects if p.status not in {"Terminé", "Clôturé", "Annulé"}]
 
     contacts_count = (
@@ -89,19 +91,23 @@ def dashboard_summary(
             expenses = [e for e in expenses if e.project_id is None or e.project_id in visible_ids]
         expenses_str = str(round_money(sum((e.amount for e in expenses), Decimal("0.00"))))
 
-    time_entries = db.scalars(select(TimeEntry).where(TimeEntry.company_id == ctx.company.id)).all()
-    if visible_ids is not None:
-        time_entries = [t for t in time_entries if t.project_id in visible_ids]
-    total_hours = round_money(sum((t.hours for t in time_entries), Decimal("0.00")))
+    time_entries = []
+    if can_view_planning or _can_view(ctx, "profitability") or _can_view(ctx, "finance"):
+        time_entries = db.scalars(select(TimeEntry).where(TimeEntry.company_id == ctx.company.id)).all()
+        if visible_ids is not None:
+            time_entries = [t for t in time_entries if t.project_id in visible_ids]
+    total_hours = round_money(sum((t.hours for t in time_entries), Decimal("0.00"))) if can_view_planning else Decimal("0.00")
     labor_cost_str: str | None = (
         str(round_money(sum((t.hours * t.hourly_rate for t in time_entries), Decimal("0.00"))))
         if _can_view(ctx, "profitability") or _can_view(ctx, "finance")
         else None
     )
 
-    tasks = db.scalars(select(Task).where(Task.company_id == ctx.company.id)).all()
-    if visible_ids is not None:
-        tasks = [t for t in tasks if t.project_id is None or t.project_id in visible_ids]
+    tasks = []
+    if can_view_planning:
+        tasks = db.scalars(select(Task).where(Task.company_id == ctx.company.id)).all()
+        if visible_ids is not None:
+            tasks = [t for t in tasks if t.project_id is None or t.project_id in visible_ids]
     open_tasks = [t for t in tasks if t.status != "Terminée"]
 
     return {

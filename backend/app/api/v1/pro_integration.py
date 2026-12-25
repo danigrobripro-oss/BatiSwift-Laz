@@ -3,7 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from collections import deque
 from datetime import datetime, timedelta, timezone
+from threading import Lock
+from time import monotonic
 
 from fastapi import APIRouter, Depends, Header, Request
 from pydantic import BaseModel, Field
@@ -96,6 +99,66 @@ class RevokeRequest(BaseModel):
     revoke_all: bool = False
 
 
+class ServerRevokeRequest(BaseModel):
+    client_id: str = Field(min_length=1, max_length=128)
+    client_secret: str = Field(min_length=1, max_length=256)
+    token_hash: str = Field(min_length=1, max_length=256)
+
+
+def _allowed_pro_client_ids(settings) -> set[str]:
+    configured = (
+        getattr(settings, "pro_allowed_client_ids", "")
+        or getattr(settings, "pro_client_id", "batiswift-pro")
+        or "batiswift-pro"
+    )
+    values = configured.split(",") if isinstance(configured, str) else configured
+    allowed = {str(value).strip() for value in values if str(value).strip()}
+    return allowed or {"batiswift-pro"}
+
+
+def _require_allowed_pro_client(settings, client_id: str) -> None:
+    if client_id not in _allowed_pro_client_ids(settings):
+        raise AppError("INVALID_CLIENT", "Identifiants client invalides.", status_code=401)
+
+
+# Limitation locale des appels server-to-server. Elle complète la validation du
+# secret et évite une amplification de tentatives sur les routes sensibles.
+_SERVER_AUTH_RATE_LIMIT = 60
+_SERVER_AUTH_RATE_WINDOW_SECONDS = 60.0
+_server_auth_attempts: dict[tuple[str, str], deque[float]] = {}
+_server_auth_lock = Lock()
+_server_auth_last_cleanup = 0.0
+
+
+def _enforce_server_auth_rate_limit(request: Request, client_id: str) -> None:
+    global _server_auth_last_cleanup
+    remote = request.client.host if request.client else "unknown"
+    key = (remote, client_id)
+    now = monotonic()
+    with _server_auth_lock:
+        cutoff = now - _SERVER_AUTH_RATE_WINDOW_SECONDS
+        if now - _server_auth_last_cleanup >= _SERVER_AUTH_RATE_WINDOW_SECONDS:
+            for stale_key, stale_attempts in list(_server_auth_attempts.items()):
+                while stale_attempts and stale_attempts[0] <= cutoff:
+                    stale_attempts.popleft()
+                if not stale_attempts:
+                    del _server_auth_attempts[stale_key]
+            _server_auth_last_cleanup = now
+        attempts = _server_auth_attempts.get(key)
+        if attempts is None:
+            attempts = deque()
+            _server_auth_attempts[key] = attempts
+        while attempts and attempts[0] <= cutoff:
+            attempts.popleft()
+        if len(attempts) >= _SERVER_AUTH_RATE_LIMIT:
+            raise AppError(
+                "RATE_LIMITED",
+                "Trop de tentatives d'authentification Pro. Réessayez plus tard.",
+                status_code=429,
+            )
+        attempts.append(now)
+
+
 @router.get("/capabilities")
 def pro_capabilities(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(get_db)) -> dict[str, object]:
     """Retourne les capacités d'intégration Pro pour l'entreprise courante."""
@@ -129,7 +192,15 @@ def authorize_pro(
     """Autorise Pro à accéder aux données de l'entreprise au nom de l'utilisateur.
 
     Nécessite que l'utilisateur soit owner ou admin de l'entreprise.
+    Un jeton déjà délégué ne peut pas créer une nouvelle délégation.
     """
+    _require_allowed_pro_client(get_settings(), payload.pro_client_id)
+    if ctx.is_pro_delegated:
+        raise AppError(
+            "FORBIDDEN",
+            "Un jeton délégué Pro ne peut pas autoriser une nouvelle intégration.",
+            status_code=403,
+        )
     if ctx.membership.role not in ("owner", "admin"):
         raise AppError(
             "FORBIDDEN",
@@ -188,6 +259,7 @@ def authorize_pro(
 @router.post("/token")
 def exchange_token(
     payload: TokenRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Échange un code d'autorisation contre un jeton délégué.
@@ -195,6 +267,8 @@ def exchange_token(
     Le client_secret doit correspondre à la configuration Pro.
     """
     settings = get_settings()
+    _require_allowed_pro_client(settings, payload.client_id)
+    _enforce_server_auth_rate_limit(request, payload.client_id)
     # Aucun secret codé en dur : si PRO_CLIENT_SECRET est absent/vide, l'échange est
     # refusé (503) au lieu d'accepter un secret de développement connu publiquement.
     expected_secret = getattr(settings, "pro_client_secret", None) or ""
@@ -288,6 +362,44 @@ def exchange_token(
     }
 
 
+@router.post("/server/revoke")
+def revoke_pro_server(
+    payload: ServerRevokeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Révoque un jeton délégué via les identifiants serveur Pro.
+
+    Aucun JWT utilisateur ni jeton délégué n'est utilisé comme authentification.
+    La company est celle du jeton, lui-même rattaché au client par
+    ``pro_client_id`` ; aucun ``company_id`` n'est accepté de l'appelant.
+    """
+    settings = get_settings()
+    expected_secret = getattr(settings, "pro_client_secret", None) or ""
+    if not expected_secret:
+        raise AppError(
+            "PRO_NOT_CONFIGURED",
+            "Intégration Pro non configurée côté serveur.",
+            status_code=503,
+        )
+    _require_allowed_pro_client(settings, payload.client_id)
+    _enforce_server_auth_rate_limit(request, payload.client_id)
+    if not secrets.compare_digest(payload.client_secret, expected_secret):
+        raise AppError("INVALID_CLIENT", "Identifiants client invalides.", status_code=401)
+
+    token = db.scalar(
+        select(ProDelegatedToken).where(
+            ProDelegatedToken.token_hash == payload.token_hash,
+            ProDelegatedToken.pro_client_id == payload.client_id,
+        )
+    )
+    if token is None or token.revoked:
+        return {"revoked": 0}
+    token.revoked = True
+    db.commit()
+    return {"revoked": 1}
+
+
 @router.post("/revoke")
 def revoke_pro(
     payload: RevokeRequest,
@@ -295,6 +407,12 @@ def revoke_pro(
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
     """Révoque une autorisation Pro pour l'entreprise."""
+    if ctx.is_pro_delegated:
+        raise AppError(
+            "FORBIDDEN",
+            "Un jeton délégué Pro ne peut pas révoquer une intégration.",
+            status_code=403,
+        )
     if ctx.membership.role not in ("owner", "admin"):
         raise AppError(
             "FORBIDDEN",
