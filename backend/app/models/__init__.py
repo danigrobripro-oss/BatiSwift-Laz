@@ -11,6 +11,7 @@ from app.models.pro_integration import (
     ProDelegatedToken,
     IdempotencyKey,
     MarketplaceLeadLink,
+    ProServerAuthRateLimit,
 )
 
 __all__ = [
@@ -45,4 +46,5 @@ __all__ = [
     "ProDelegatedToken",
     "IdempotencyKey",
     "MarketplaceLeadLink",
+    "ProServerAuthRateLimit",
 ]

@@ -31,8 +31,10 @@ const SSO_ERROR_MESSAGES = {
   invalid_state: 'La connexion BâtiSwift a expiré. Veuillez réessayer.',
   token_exchange_failed: 'Le serveur d’identité BâtiSwift a refusé la connexion.',
   invalid_id_token: 'La validation de l’identité BâtiSwift a échoué.',
-  account_conflict: 'Ce compte est déjà lié à une autre identité BâtiSwift.',
   account_disabled: 'Ce compte est désactivé.',
+  account_conflict: 'Ce compte est déjà lié à une autre identité BâtiSwift.',
+  oidc_discovery_failed: 'Le service d’authentification BâtiSwift est indisponible. Réessayez plus tard.',
+  sso_not_configured: 'La connexion avec BâtiSwift n’est pas configurée sur ce serveur.',
   email_missing: 'Le fournisseur BâtiSwift n’a pas fourni d’e-mail pour ce compte.',
   email_not_verified: 'L’e-mail du compte BâtiSwift n’est pas vérifié. Vérifiez votre e-mail puis réessayez.',
 };
@@ -214,7 +216,7 @@ export function openAuthModal(onAuthenticated, { required = false } = {}) {
         : `
           <div class="auth-brand"><img src="/assets/batiswift-logo.svg" alt="" width="36" height="36"><span>BâtiSwift Laz</span></div>
           <div id="authSsoZone" hidden>
-            <button type="button" class="button button-secondary" id="authSsoBtn">Se connecter avec BâtiSwift</button>
+            <button type="button" class="button button-primary" id="authSsoBtn">Se connecter avec BâtiSwift</button>
           </div>
           ${authenticated ? `
           <div class="notice-box">
@@ -265,6 +267,18 @@ export function openAuthModal(onAuthenticated, { required = false } = {}) {
       });
       const loginForm = modal.querySelector('#authLoginForm');
       const regForm = modal.querySelector('#authRegisterForm');
+      // En production, aucune création de compte indépendante : le backend
+      // refuse /auth/register et le frontend masque l'onglet « Créer un espace ».
+      api.auth.config()
+        .then((config) => {
+          if (config.allow_local_registration === false) {
+            const registerTab = modal.querySelector('[data-auth-tab="register"]');
+            if (registerTab) registerTab.hidden = true;
+            if (regForm) regForm.hidden = true;
+            if (loginForm) loginForm.hidden = false;
+          }
+        })
+        .catch(() => {});
       modal.querySelectorAll('[data-auth-tab]').forEach((btn) => {
         btn.addEventListener('click', () => {
           modal.querySelectorAll('[data-auth-tab]').forEach((b) => b.classList.remove('is-selected'));

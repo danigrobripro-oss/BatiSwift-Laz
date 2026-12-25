@@ -4,8 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import AuthContext, filter_visible_project_ids, get_auth_context
-from app.core.permissions import has_permission
+from app.api.deps import AuthContext, filter_visible_project_ids, get_auth_context, has_context_permission
 from app.db.session import get_db
 from app.models.collaboration import Document
 from app.models.commercial import Invoice, Quote
@@ -17,8 +16,7 @@ router = APIRouter(prefix="/search", tags=["Recherche globale"])
 
 
 def _can(ctx: AuthContext, module: str) -> bool:
-    custom = ctx.company.role_permissions.get(ctx.membership.role) if isinstance(ctx.company.role_permissions, dict) else None
-    return has_permission(ctx.membership.role, module, "view", custom)
+    return has_context_permission(ctx, module, "view")
 
 
 @router.get("")
