@@ -21,26 +21,47 @@ branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
+def _table_exists(table_name: str) -> bool:
+    return table_name in sa.inspect(op.get_bind()).get_table_names()
+
+
 def upgrade() -> None:
-    op.create_table(
-        "pro_server_auth_rate_limits",
-        sa.Column("bucket_key", sa.String(128), primary_key=True),
-        sa.Column("remote", sa.String(64), nullable=False),
-        sa.Column("client_id", sa.String(128), nullable=False),
-        sa.Column("window_start", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("counter", sa.Integer(), nullable=False),
-        sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+    if not _table_exists("pro_server_auth_rate_limits"):
+        op.create_table(
+            "pro_server_auth_rate_limits",
+            sa.Column("bucket_key", sa.String(128), primary_key=True),
+            sa.Column("remote", sa.String(64), nullable=False),
+            sa.Column("client_id", sa.String(128), nullable=False),
+            sa.Column("window_start", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("counter", sa.Integer(), nullable=False),
+            sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
+        )
+    existing_indexes = sa.inspect(op.get_bind()).get_indexes(
+        "pro_server_auth_rate_limits"
     )
-    op.create_index(
-        "idx_pro_server_auth_rate_limits_expires_at",
-        "pro_server_auth_rate_limits",
-        ["expires_at"],
-    )
+    if not any(
+        item.get("column_names") == ["expires_at"]
+        for item in existing_indexes
+    ):
+        op.create_index(
+            "idx_pro_server_auth_rate_limits_expires_at",
+            "pro_server_auth_rate_limits",
+            ["expires_at"],
+        )
 
 
 def downgrade() -> None:
-    op.drop_index(
-        "idx_pro_server_auth_rate_limits_expires_at",
-        table_name="pro_server_auth_rate_limits",
-    )
+    if not _table_exists("pro_server_auth_rate_limits"):
+        return
+    existing_indexes = {
+        item["name"]
+        for item in sa.inspect(op.get_bind()).get_indexes(
+            "pro_server_auth_rate_limits"
+        )
+    }
+    if "idx_pro_server_auth_rate_limits_expires_at" in existing_indexes:
+        op.drop_index(
+            "idx_pro_server_auth_rate_limits_expires_at",
+            table_name="pro_server_auth_rate_limits",
+        )
     op.drop_table("pro_server_auth_rate_limits")

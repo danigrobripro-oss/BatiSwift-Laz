@@ -13,6 +13,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from runpy import run_path
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import create_engine, inspect, text
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 VERSIONS_DIR = BACKEND_DIR / "alembic" / "versions"
@@ -107,3 +112,95 @@ def test_dockerignore_exclut_secrets_mais_pas_migrations() -> None:
     ]
     assert ".env" in directives
     assert not any("alembic" in line for line in directives)
+
+
+MIGRATION_FILES = (
+    "0001_initial_schema.py",
+    "0002_pro_integration.py",
+    "0003_marketplace_sync.py",
+    "0004_server_auth_rate_limit.py",
+)
+RATE_LIMIT_MIGRATION = MIGRATION_FILES[-1]
+
+
+def _run_migration(connection, filename: str) -> None:
+    namespace = run_path(str(VERSIONS_DIR / filename))
+    with Operations.context(MigrationContext.configure(connection)):
+        namespace["upgrade"]()
+
+
+def _run_main_migrations(connection) -> None:
+    for filename in MIGRATION_FILES[:-1]:
+        _run_migration(connection, filename)
+
+
+def _insert_rate_limit(connection) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO pro_server_auth_rate_limits "
+            "(bucket_key, remote, client_id, window_start, counter, expires_at) "
+            "VALUES ('bucket-1', '127.0.0.1', 'pro-client', "
+            "'2026-01-01 00:00:00', 7, '2026-01-01 00:01:00')"
+        )
+    )
+
+
+def _rate_limit_indexes(connection) -> list[dict]:
+    return [
+        index
+        for index in inspect(connection).get_indexes(
+            "pro_server_auth_rate_limits"
+        )
+        if index.get("column_names") == ["expires_at"]
+    ]
+
+
+def test_rate_limit_migration_fresh_and_restart(tmp_path) -> None:
+    database_url = f"sqlite:///{tmp_path / 'laz-migrations.db'}"
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        for filename in MIGRATION_FILES:
+            _run_migration(connection, filename)
+        _insert_rate_limit(connection)
+        _run_migration(connection, RATE_LIMIT_MIGRATION)
+    engine.dispose()
+
+    engine = create_engine(database_url)
+    with engine.begin() as connection:
+        _run_migration(connection, RATE_LIMIT_MIGRATION)
+        assert connection.execute(
+            text(
+                "SELECT counter FROM pro_server_auth_rate_limits "
+                "WHERE bucket_key = 'bucket-1'"
+            )
+        ).scalar_one() == 7
+        assert len(_rate_limit_indexes(connection)) == 1
+    engine.dispose()
+
+
+def test_rate_limit_migration_accepts_runtime_table_and_repairs_index() -> None:
+    from app.db.base import Base
+    import app.models  # noqa: F401
+
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        _run_main_migrations(connection)
+        Base.metadata.tables["pro_server_auth_rate_limits"].create(connection)
+        _insert_rate_limit(connection)
+
+        _run_migration(connection, RATE_LIMIT_MIGRATION)
+        assert len(_rate_limit_indexes(connection)) == 1
+
+        connection.execute(
+            text("DROP INDEX ix_pro_server_auth_rate_limits_expires_at")
+        )
+        _run_migration(connection, RATE_LIMIT_MIGRATION)
+
+        assert len(_rate_limit_indexes(connection)) == 1
+        assert connection.execute(
+            text(
+                "SELECT counter FROM pro_server_auth_rate_limits "
+                "WHERE bucket_key = 'bucket-1'"
+            )
+        ).scalar_one() == 7
+    engine.dispose()

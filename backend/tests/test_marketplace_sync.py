@@ -103,11 +103,13 @@ def test_marketplace_lead_sync_creates_contact_and_link(db_session, client):
     assert data["marketplace_lead_id"] == "lead-123"
 
     # Vérifier le lien en base
-    link = db_session.scalar(
-        db_session.query(MarketplaceLeadLink).filter_by(
+    link = (
+        db_session.query(MarketplaceLeadLink)
+        .filter_by(
             company_id=company.id,
             marketplace_lead_id="lead-123",
         )
+        .one_or_none()
     )
     assert link is not None
     assert link.contact_id == data["id"]
