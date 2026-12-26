@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connexion — BâtiSwift Laz</title>
+  <link rel="stylesheet" href="/css/brand.css">
+  <link rel="stylesheet" href="/css/laz.css">
+  <style>
+    .login-page{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:1.5rem;background:#f7f7f8;}
+    .login-card{max-width:420px;width:100%;background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:2rem;box-shadow:0 10px 30px rgba(0,0,0,.06);}
+    .login-card h1{font-size:1.35rem;margin:.75rem 0 .5rem;}
+    .login-card .form-actions{flex-direction:column;gap:.75rem;margin-top:1.25rem;}
+    .login-card .button{width:100%;justify-content:center;}
+  </style>
+</head>
+<body>
+  <main class="login-page">
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="auth-brand"><img src="/assets/batiswift-logo.svg" alt="BâtiSwift" width="40" height="40"><span>BâtiSwift Laz</span></div>
+      <h1 id="login-title">Connexion à votre espace</h1>
+      <p class="modal-copy">Utilisez votre compte BâtiSwift existant pour Marketplace, Laz et Pro. Aucun nouvel identifiant n'est nécessaire.</p>
+      <div id="loginError" class="notice-box" role="alert" hidden></div>
+      <div class="form-actions">
+        <button id="ssoLoginBtn" class="button button-primary" type="button">Se connecter avec BâtiSwift</button>
+        <a class="button button-secondary" href="/">Accéder à Laz</a>
+      </div>
+      <p class="form-disclaimer">Connexion sécurisée par le serveur d'identité BâtiSwift (Authorization Code + PKCE). Aucun mot de passe n'est transmis à Laz.</p>
+    </section>
+  </main>
+  <script type="module">
+    import { getApiBaseUrl } from './js/core/api.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const sso = params.get('sso');
+    const reason = params.get('reason') || '';
+    const MESSAGES = {
+      invalid_state: 'Votre session de connexion a expiré. Veuillez réessayer.',
+      token_exchange_failed: 'Le serveur d’identité BâtiSwift a refusé la connexion.',
+      invalid_id_token: 'La validation de l’identité BâtiSwift a échoué.',
+      account_conflict: 'Ce compte est déjà lié à une autre identité BâtiSwift.',
+      account_disabled: 'Ce compte n’est pas autorisé à se connecter.',
+      oidc_discovery_failed: 'Le service d’authentification BâtiSwift est indisponible. Réessayez plus tard.',
+      sso_not_configured: 'La connexion avec BâtiSwift n’est pas configurée sur ce serveur.',
+      email_missing: 'Le fournisseur BâtiSwift n’a pas fourni d’e-mail pour ce compte.',
+    };
+
+    const errorBox = document.getElementById('loginError');
+    function showError(message) {
+      errorBox.hidden = false;
+      errorBox.textContent = message;
+    }
+
+    if (sso === 'error') {
+      showError(MESSAGES[reason] || 'La connexion avec BâtiSwift a échoué.');
+    } else if (sso) {
+      // success / no_workspace / link_required : l'application gère le retour
+      // et la session déjà établie par le cookie de refresh du callback.
+      window.location.replace('/' + window.location.search);
+    }
+
+    document.getElementById('ssoLoginBtn').addEventListener('click', () => {
+      const base = getApiBaseUrl();
+      if (!base) {
+        showError('Le backend Laz n’est pas configuré. Renseignez l’URL de l’API dans Paramètres → Backend & sécurité.');
+        return;
+      }
+      window.location.assign(`${base}/api/v1/auth/sso/login`);
+    });
+  </script>
+</body>
+</html>

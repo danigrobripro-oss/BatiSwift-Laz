@@ -78,6 +78,25 @@ class IdempotencyKey(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class ProServerAuthRateLimit(Base):
+    """Compteur de rate limit pour les appels server-to-server Pro.
+
+    Une ligne par couple (remote, pro_client_id), partagée par tous les workers :
+    le compteur est incrémenté atomiquement en SQL (UPSERT ``ON CONFLICT``) et
+    la fenêtre expire d'elle-même — après ``expires_at``, le compteur redémarre
+    à 1 lors de la prochaine requête. Aucune donnée en mémoire de processus.
+    """
+
+    __tablename__ = "pro_server_auth_rate_limits"
+
+    bucket_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    remote: Mapped[str] = mapped_column(String(64), nullable=False)
+    client_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    counter: Mapped[int] = mapped_column(nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
 class MarketplaceLeadLink(Base, TimestampMixin):
     """Lien lead Marketplace ↔ contact Laz (lot E).
 

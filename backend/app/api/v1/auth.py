@@ -84,6 +84,15 @@ def _effective_permissions(company: Company, role: str) -> dict[str, list[str]]:
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> TokenResponse:
+    settings = get_settings()
+    if settings.is_production:
+        # Aucune création de compte indépendante en production : l'identité
+        # centralisée BâtiSwift est la seule porte d'entrée.
+        raise AppError(
+            "REGISTRATION_DISABLED",
+            "La création de compte indépendant est désactivée. Utilisez « Se connecter avec BâtiSwift ».",
+            status_code=403,
+        )
     email_norm = payload.email.strip().lower()
     if db.scalar(select(User.id).where(User.email == email_norm)):
         raise AppError("EMAIL_ALREADY_EXISTS", "Un compte existe déjà avec cet e-mail.", status_code=409)
@@ -271,6 +280,7 @@ def public_config() -> dict[str, object]:
     settings = get_settings()
     return {
         "allow_local_preview": not settings.is_production,
+        "allow_local_registration": not settings.is_production,
         "app_env": settings.app_env,
         # Configuration publique de l'intégration BâtiSwift Pro (identifiants
         # non secrets) pour le lien profond de connexion depuis les Paramètres Laz.
