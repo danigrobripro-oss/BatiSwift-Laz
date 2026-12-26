@@ -175,13 +175,14 @@ class OidcClient:
         if key_data is None:
             raise OidcClientError("Clé de signature inconnue (kid absent des JWKS de l'issuer).")
 
+        issuer = self._settings.oidc_issuer.rstrip("/")
         try:
             claims = jwt.decode(
                 id_token,
                 jwt.algorithms.RSAAlgorithm.from_jwk(key_data),
                 algorithms=["RS256"],
                 audience=self._settings.oidc_client_id,
-                issuer=self._settings.oidc_issuer,
+                issuer=(issuer, f"{issuer}/"),
                 options={"require": ["exp", "iat", "aud", "iss", "sub", "nonce"]},
             )
         except jwt.PyJWTError as exc:
@@ -386,13 +387,14 @@ def sso_callback(
             return _redirect_app(settings, sso="no_workspace")
         return redirect
 
+    if email and claims.get("email_verified") is not True:
+        return _redirect_error(settings, "email_not_verified")
+
     # 2) E-mail correspondant à un compte Laz EXISTANT : AUCUNE liaison
     # automatique. Pending link + confirmation explicite obligatoire.
     # L'e-mail n'est utilisé (liaison ou création) que s'il est VÉRIFIÉ par
     # le fournisseur, de façon cohérente avec le flux BâtiSwift central.
     # La connexion directe par sub (cas 1) ci-dessus n'en dépend pas.
-    if email and claims.get("email_verified") is not True:
-        return _redirect_error(settings, "email_unverified")
     if email:
         existing = db.scalar(select(User).where(User.email == email))
         if existing is not None:

@@ -43,7 +43,7 @@ et que la configuration OIDC est incomplète (voir `validate_production_config`)
 
 - L'e-mail de l'ID token n'est utilisé pour une liaison ou une création que si
   `email_verified` est vrai (cohérent avec le flux BâtiSwift central) ;
-  sinon le callback refuse avec `reason=email_unverified`. La connexion
+  sinon le callback refuse avec `reason=email_not_verified`. La connexion
   directe par `sub` déjà lié ne dépend pas de l'e-mail.
 - `sub` OIDC déjà connu (`User.ecosystem_subject`) → connexion directe.
 - E-mail correspondant à un compte Laz **existant sans** subject → **aucune

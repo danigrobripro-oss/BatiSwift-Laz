@@ -36,6 +36,7 @@ const SSO_ERROR_MESSAGES = {
   oidc_discovery_failed: 'Le service d’authentification BâtiSwift est indisponible. Réessayez plus tard.',
   sso_not_configured: 'La connexion avec BâtiSwift n’est pas configurée sur ce serveur.',
   email_missing: 'Le fournisseur BâtiSwift n’a pas fourni d’e-mail pour ce compte.',
+  email_not_verified: 'L’e-mail du compte BâtiSwift n’est pas vérifié. Vérifiez votre e-mail puis réessayez.',
 };
 
 /**
