@@ -61,6 +61,7 @@ ALL_SCOPES = AVAILABLE_READ_SCOPES + AVAILABLE_WRITE_SCOPES
 # Durée de vie des codes et tokens
 AUTHORIZATION_CODE_TTL_MINUTES = 10
 DELEGATED_TOKEN_TTL_HOURS = 1
+DELEGATED_REFRESH_TTL_DAYS = 30
 IDEMPOTENCY_TTL_HOURS = 24
 
 
@@ -89,8 +90,9 @@ class AuthorizeRequest(BaseModel):
 
 
 class TokenRequest(BaseModel):
-    grant_type: str = Field(pattern="^authorization_code$")
-    code: str = Field(min_length=1, max_length=256)
+    grant_type: str = Field(pattern="^(authorization_code|refresh_token)$")
+    code: str | None = Field(default=None, min_length=1, max_length=256)
+    refresh_token: str | None = Field(default=None, min_length=1, max_length=512)
     client_id: str = Field(min_length=1, max_length=128)
     client_secret: str = Field(min_length=1, max_length=256)
 
@@ -265,6 +267,114 @@ def exchange_token(
     if not secrets.compare_digest(payload.client_secret, expected_secret):
         raise AppError("INVALID_CLIENT", "Client secret invalide.", status_code=401)
 
+    now = datetime.now(timezone.utc)
+    refresh_ttl_seconds = DELEGATED_REFRESH_TTL_DAYS * 86400
+
+    if payload.grant_type == "refresh_token":
+        if not payload.refresh_token:
+            raise AppError("INVALID_REFRESH", "Refresh token requis.", status_code=400)
+        refresh_hash = _hash_token(payload.refresh_token)
+        old_token = db.scalar(
+            select(ProDelegatedToken)
+            .where(
+                ProDelegatedToken.refresh_token_hash == refresh_hash,
+                ProDelegatedToken.pro_client_id == payload.client_id,
+                ProDelegatedToken.revoked.is_(False),
+            )
+            .with_for_update()
+        )
+        if old_token is None or old_token.refresh_expires_at is None:
+            raise AppError("INVALID_REFRESH", "Refresh token invalide ou révoqué.", status_code=401)
+        if old_token.refresh_expires_at.replace(tzinfo=timezone.utc) <= now:
+            old_token.revoked = True
+            old_token.refresh_token_hash = None
+            old_token.refresh_expires_at = None
+            db.commit()
+            raise AppError("EXPIRED_REFRESH", "Refresh token expiré.", status_code=401)
+
+        active_auth = db.scalar(
+            select(ProAuthorization).where(
+                ProAuthorization.company_id == old_token.company_id,
+                ProAuthorization.pro_client_id == payload.client_id,
+                ProAuthorization.status == "active",
+            )
+        )
+        if active_auth is None:
+            old_token.revoked = True
+            old_token.refresh_token_hash = None
+            old_token.refresh_expires_at = None
+            db.commit()
+            raise AppError("AUTH_REVOKED", "Autorisation Pro révoquée.", status_code=401)
+
+        membership = db.scalar(
+            select(Membership).where(
+                Membership.user_id == old_token.user_id,
+                Membership.company_id == old_token.company_id,
+                Membership.is_active.is_(True),
+            )
+        )
+        if membership is None:
+            old_token.revoked = True
+            old_token.refresh_token_hash = None
+            old_token.refresh_expires_at = None
+            db.commit()
+            raise AppError("NO_MEMBERSHIP", "L'utilisateur n'a plus accès à cette entreprise.", status_code=403)
+
+        user = db.scalar(
+            select(User).where(User.id == old_token.user_id, User.is_active.is_(True))
+        )
+        if user is None:
+            old_token.revoked = True
+            old_token.refresh_token_hash = None
+            old_token.refresh_expires_at = None
+            db.commit()
+            raise AppError("USER_DISABLED", "Compte utilisateur désactivé.", status_code=403)
+
+        # Intersection stricte : jamais d'escalade de scopes lors d'un refresh.
+        allowed_scopes = set(_json_list(active_auth.scopes))
+        scopes = [s for s in _json_list(old_token.scopes) if s in allowed_scopes]
+        if not scopes:
+            old_token.revoked = True
+            old_token.refresh_token_hash = None
+            old_token.refresh_expires_at = None
+            db.commit()
+            raise AppError("NO_SCOPES", "Aucun scope valide restant.", status_code=403)
+
+        # Rotation atomique : l'ancien couple access/refresh devient immédiatement inutilisable.
+        old_token.revoked = True
+        old_token.refresh_token_hash = None
+        old_token.refresh_expires_at = None
+
+        raw_token = secrets.token_urlsafe(48)
+        raw_refresh = secrets.token_urlsafe(48)
+        delegated = ProDelegatedToken(
+            company_id=old_token.company_id,
+            user_id=old_token.user_id,
+            pro_client_id=payload.client_id,
+            token_hash=_hash_token(raw_token),
+            refresh_token_hash=_hash_token(raw_refresh),
+            scopes=_dump_json_list(scopes),
+            revoked=False,
+            expires_at=now + timedelta(hours=DELEGATED_TOKEN_TTL_HOURS),
+            refresh_expires_at=now + timedelta(seconds=refresh_ttl_seconds),
+        )
+        db.add(delegated)
+        db.commit()
+
+        return {
+            "access_token": raw_token,
+            "refresh_token": raw_refresh,
+            "token_type": "Bearer",
+            "expires_in": DELEGATED_TOKEN_TTL_HOURS * 3600,
+            "refresh_expires_in": refresh_ttl_seconds,
+            "scopes": scopes,
+            "company_id": old_token.company_id,
+            "user_id": old_token.user_id,
+        }
+
+    if not payload.code:
+        raise AppError("INVALID_CODE", "Code d'autorisation requis.", status_code=400)
+
     code_hash = _hash_token(payload.code)
     auth_code = db.scalar(
         select(ProAuthorizationCode).where(
@@ -276,7 +386,6 @@ def exchange_token(
     if auth_code is None:
         raise AppError("INVALID_CODE", "Code d'autorisation invalide ou déjà utilisé.", status_code=400)
 
-    now = datetime.now(timezone.utc)
     if auth_code.expires_at.replace(tzinfo=timezone.utc) < now:
         raise AppError("EXPIRED_CODE", "Code d'autorisation expiré.", status_code=400)
 
@@ -294,20 +403,23 @@ def exchange_token(
     # Marquer le code comme utilisé
     auth_code.used = True
 
-    # Créer le jeton délégué
+    # Créer le jeton délégué + son refresh token rotatif (hashés SHA-256 uniquement)
     raw_token = secrets.token_urlsafe(48)
-    token_hash = _hash_token(raw_token)
+    raw_refresh = secrets.token_urlsafe(48)
     scopes = _json_list(auth_code.scopes)
     expires_at = now + timedelta(hours=DELEGATED_TOKEN_TTL_HOURS)
+    refresh_expires_at = now + timedelta(seconds=refresh_ttl_seconds)
 
     delegated = ProDelegatedToken(
         company_id=auth_code.company_id,
         user_id=auth_code.user_id,
         pro_client_id=payload.client_id,
-        token_hash=token_hash,
+        token_hash=_hash_token(raw_token),
+        refresh_token_hash=_hash_token(raw_refresh),
         scopes=_dump_json_list(scopes),
         revoked=False,
         expires_at=expires_at,
+        refresh_expires_at=refresh_expires_at,
     )
     db.add(delegated)
 
@@ -337,8 +449,10 @@ def exchange_token(
 
     return {
         "access_token": raw_token,
+        "refresh_token": raw_refresh,
         "token_type": "Bearer",
         "expires_in": DELEGATED_TOKEN_TTL_HOURS * 3600,
+        "refresh_expires_in": refresh_ttl_seconds,
         "scopes": scopes,
         "company_id": auth_code.company_id,
         "user_id": auth_code.user_id,
@@ -379,6 +493,8 @@ def revoke_pro_server(
     if token is None or token.revoked:
         return {"revoked": 0}
     token.revoked = True
+    token.refresh_token_hash = None
+    token.refresh_expires_at = None
     db.commit()
     return {"revoked": 1}
 
@@ -421,6 +537,8 @@ def revoke_pro(
         ).all()
         for token in tokens:
             token.revoked = True
+            token.refresh_token_hash = None
+            token.refresh_expires_at = None
         db.commit()
         return {"revoked": len(auths), "revoke_all": True}
 
@@ -436,6 +554,8 @@ def revoke_pro(
         if token is None or token.revoked:
             raise AppError("NOT_FOUND", "Jeton introuvable.", status_code=404)
         token.revoked = True
+        token.refresh_token_hash = None
+        token.refresh_expires_at = None
         db.commit()
         return {"revoked": 1, "token_id": token.id}
 
@@ -449,6 +569,8 @@ def revoke_pro(
         )
         if token:
             token.revoked = True
+            token.refresh_token_hash = None
+            token.refresh_expires_at = None
             db.commit()
             return {"revoked": 1, "token_id": token.id}
         raise AppError("NOT_FOUND", "Jeton introuvable.", status_code=404)

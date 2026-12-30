@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, JSON, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, generate_id
@@ -89,3 +89,18 @@ class RefreshSession(Base, TimestampMixin):
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SsoTempEntry(Base):
+    """Stockage persistant des transactions OIDC et pending links (sans Redis).
+
+    Seul le hash SHA-256 de la clé brute est persisté afin d'éviter toute
+    exposition en base tout en garantissant la cohérence multi-workers.
+    """
+
+    __tablename__ = "sso_temp_entries"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)

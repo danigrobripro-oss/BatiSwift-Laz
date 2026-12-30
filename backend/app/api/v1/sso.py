@@ -17,17 +17,19 @@ Sécurité :
   démarrer la session Laz classique (redirection sso=success).
 
 Les transactions OIDC (state/nonce/verifier PKCE) et les pending links sont
-stockés dans un cache serveur en mémoire à TTL court : un redémarrage invalide
-les flows en cours, ce qui est sûr (l'utilisateur refait la connexion).
+persistés en base (table sso_temp_entries, clés hashées SHA-256) afin de
+rester cohérents entre plusieurs workers et après redémarrage, sans Redis.
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 import httpx
@@ -35,7 +37,7 @@ import jwt
 from fastapi import APIRouter, Depends
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import AuthContext, get_auth_context
@@ -45,7 +47,7 @@ from app.core.errors import AppError
 from app.core.permissions import RoleName
 from app.core.security import create_access_token, create_refresh_token_pair, hash_password
 from app.db.session import get_db
-from app.models.tenant import Company, Membership, RefreshSession, User
+from app.models.tenant import Company, Membership, RefreshSession, SsoTempEntry, User
 from app.schemas.auth import TokenResponse, UserSummary
 from app.schemas.common import MessageResponse
 
@@ -85,8 +87,73 @@ class _TtlCache:
             self._entries.pop(key, None)
 
 
-_TX_CACHE: _TtlCache = _TtlCache()
-_PENDING_CACHE: _TtlCache = _TtlCache()
+def _temp_key_hash(kind: str, raw_key: str) -> str:
+    return hashlib.sha256(f"{kind}:{raw_key}".encode("utf-8")).hexdigest()
+
+
+def _purge_expired_temp_entries(db: Session, now: datetime) -> None:
+    db.execute(delete(SsoTempEntry).where(SsoTempEntry.expires_at < now))
+
+
+def _store_temp_entry(db: Session, kind: str, raw_key: str, payload: dict, ttl_seconds: float) -> None:
+    now = datetime.now(timezone.utc)
+    _purge_expired_temp_entries(db, now)
+    key_hash = _temp_key_hash(kind, raw_key)
+    db.execute(delete(SsoTempEntry).where(SsoTempEntry.key_hash == key_hash))
+    db.add(SsoTempEntry(
+        key_hash=key_hash,
+        kind=kind,
+        payload_json=json.dumps(payload),
+        expires_at=now + timedelta(seconds=ttl_seconds),
+    ))
+    db.commit()
+
+
+def _get_temp_entry(db: Session, kind: str, raw_key: str, *, pop: bool = False) -> dict | None:
+    if not raw_key:
+        return None
+    now = datetime.now(timezone.utc)
+    key_hash = _temp_key_hash(kind, raw_key)
+    entry = db.scalar(
+        select(SsoTempEntry).where(
+            SsoTempEntry.key_hash == key_hash,
+            SsoTempEntry.kind == kind,
+        )
+    )
+    if entry is None:
+        return None
+    expires_at = entry.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < now:
+        db.execute(delete(SsoTempEntry).where(SsoTempEntry.key_hash == key_hash))
+        db.commit()
+        return None
+    payload = json.loads(entry.payload_json)
+    if pop:
+        # Consommation atomique à usage unique (anti-rejeu multi-workers).
+        result = db.execute(
+            delete(SsoTempEntry).where(
+                SsoTempEntry.key_hash == key_hash,
+                SsoTempEntry.kind == kind,
+            )
+        )
+        db.commit()
+        if result.rowcount != 1:
+            return None
+    return payload
+
+
+def _delete_temp_entry(db: Session, kind: str, raw_key: str) -> None:
+    if not raw_key:
+        return
+    db.execute(
+        delete(SsoTempEntry).where(
+            SsoTempEntry.key_hash == _temp_key_hash(kind, raw_key),
+            SsoTempEntry.kind == kind,
+        )
+    )
+    db.commit()
 
 
 class OidcClientError(Exception):
@@ -303,7 +370,7 @@ def _start_laz_session(db: Session, response, user: User):
 
 
 @router.get("/login")
-def sso_login() -> RedirectResponse:
+def sso_login(db: Session = Depends(get_db)) -> RedirectResponse:
     """Redirection vers l'émetteur OIDC (authorization code + PKCE S256)."""
     settings = get_settings()
     _require_sso(settings)
@@ -323,10 +390,12 @@ def sso_login() -> RedirectResponse:
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
-    _TX_CACHE.put(
-        f"tx:{state}",
+    _store_temp_entry(
+        db,
+        "tx",
+        state,
         {"nonce": nonce, "code_verifier": code_verifier},
-        ttl=_TX_TTL_SECONDS,
+        _TX_TTL_SECONDS,
     )
     params = {
         "response_type": "code",
@@ -353,7 +422,7 @@ def sso_callback(
 
     # state à usage unique : il prouve que le callback correspond à une requête
     # /login émise par CE serveur (protection CSRF du flow).
-    tx = _TX_CACHE.get(f"tx:{state}", pop=True)
+    tx = _get_temp_entry(db, "tx", state, pop=True)
     if tx is None or not code:
         return _redirect_error(settings, "invalid_state")
 
@@ -402,10 +471,12 @@ def sso_callback(
                 # Déjà lié à UNE AUTRE identité : jamais de ré-liaison automatique.
                 return _redirect_error(settings, "account_conflict")
             link_token = secrets.token_urlsafe(32)
-            _PENDING_CACHE.put(
-                f"link:{link_token}",
+            _store_temp_entry(
+                db,
+                "link",
+                link_token,
                 {"sub": sub, "email": email},
-                ttl=_PENDING_LINK_TTL_SECONDS,
+                _PENDING_LINK_TTL_SECONDS,
             )
             return _redirect_app(settings, sso="link_required", link=link_token)
 
@@ -453,7 +524,7 @@ def sso_link_confirm(
     settings = get_settings()
     _require_sso(settings)
 
-    pending = _PENDING_CACHE.get(f"link:{payload.token}")
+    pending = _get_temp_entry(db, "link", payload.token)
     if pending is None:
         raise AppError(
             "INVALID_LINK",
@@ -469,7 +540,7 @@ def sso_link_confirm(
             status_code=403,
         )
     if user.ecosystem_subject:
-        _PENDING_CACHE.delete(f"link:{payload.token}")
+        _delete_temp_entry(db, "link", payload.token)
         raise AppError(
             "ALREADY_LINKED",
             "Ce compte Laz est déjà lié à une identité BâtiSwift.",
@@ -477,6 +548,6 @@ def sso_link_confirm(
         )
 
     user.ecosystem_subject = pending["sub"]
-    _PENDING_CACHE.delete(f"link:{payload.token}")
+    _delete_temp_entry(db, "link", payload.token)
     db.commit()
     return MessageResponse(message="Identité BâtiSwift liée à votre compte Laz.")

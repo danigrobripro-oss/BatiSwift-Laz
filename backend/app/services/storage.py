@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -65,8 +66,36 @@ def save_uploaded_file(company_id: str, original_filename: str, content: bytes) 
     root = _storage_root()
     target = _ensure_within_root(root, root / key)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+    # Écriture atomique : évite tout fichier partiel/corrompu en cas d'arrêt brutal
+    # sans jamais écraser un document existant (clé UUID unique).
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".upload-", delete=False) as tmp:
+            tmp_path = tmp.name
+            tmp.write(content)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path:
+            try:
+                Path(tmp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
     return key, safe_name
+
+
+def check_storage_writable() -> bool:
+    """Vérifie sans altérer de document existant que le répertoire de stockage est accessible en écriture."""
+    try:
+        root = _storage_root()
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".health-", delete=True) as tmp:
+            tmp.write(b"ok")
+            tmp.flush()
+        return True
+    except OSError:
+        return False
 
 
 def resolve_stored_file(storage_key: str) -> Path:

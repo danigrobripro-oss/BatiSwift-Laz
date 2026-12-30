@@ -228,6 +228,14 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok", "service": "batiswift-laz-api", "version": "1.0.0"}
 
+    @app.get("/health/storage", tags=["Santé"])
+    def health_storage() -> JSONResponse:
+        from app.services.storage import check_storage_writable
+
+        if check_storage_writable():
+            return JSONResponse(status_code=200, content={"status": "ok", "writable": True})
+        return JSONResponse(status_code=503, content={"status": "error", "writable": False})
+
     app.include_router(api_router, prefix=settings.api_v1_prefix)
     return app
 

@@ -60,6 +60,8 @@ class ProDelegatedToken(Base, TimestampMixin):
     scopes: Mapped[str] = mapped_column(Text, nullable=False, default="[]")  # JSON array
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    refresh_token_hash: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, nullable=True)
+    refresh_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class IdempotencyKey(Base):
