@@ -31,7 +31,7 @@ from app.db.session import get_db
 from app.models.pro_integration import ProAuthorization, ProDelegatedToken
 from app.models.tenant import Company, Membership
 from app.services.audit import log_audit
-from app.services.entitlements import get_company_rights
+from app.services.entitlements import ensure_member_capacity, get_company_entitlements
 
 router = APIRouter(prefix="/admin/ecosystem", tags=["Administration écosystème"])
 
@@ -115,7 +115,7 @@ def company_entitlements(company_id: str, db: Session = Depends(get_db)) -> dict
     company = db.get(Company, company_id)
     if company is None:
         raise AppError("COMPANY_NOT_FOUND", "Entreprise introuvable.", status_code=404)
-    rights = get_company_rights(company_id, strict=False)
+    rights = get_company_entitlements(db, company_id, strict=False)
     public_rights = (
         {key: rights[key] for key in _PUBLIC_RIGHTS_KEYS if key in rights}
         if isinstance(rights, dict)
@@ -223,6 +223,8 @@ def update_company_access(
                 "propriétaire actif de l'entreprise.",
                 status_code=409,
             )
+    if active_after and not membership.is_active:
+        ensure_member_capacity(db, company_id)
     role_before, active_before = membership.role, membership.is_active
     membership.role = role_after
     membership.is_active = active_after

@@ -29,6 +29,7 @@ from app.schemas.auth import (
 )
 from app.schemas.common import MessageResponse
 from app.services.audit import log_audit
+from app.services.entitlements import get_subscription_access
 
 router = APIRouter(prefix="/auth", tags=["Authentification"])
 
@@ -265,6 +266,9 @@ def get_me(ctx: AuthContext = Depends(get_auth_context), db: Session = Depends(g
         active_membership=active,
         memberships=memberships,
         permissions=_effective_permissions(ctx.company, ctx.membership.role),
+        subscription=get_subscription_access(
+            db, ctx.company.id, ctx.user, ctx.membership.role
+        ),
         created_at=ctx.user.created_at,
     )
 

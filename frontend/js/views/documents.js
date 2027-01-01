@@ -51,6 +51,9 @@ export function renderDocuments(container) {
   };
 
   const draw = () => {
+    const canCreate = canAccess(state, 'documents', 'create');
+    const canEdit = canAccess(state, 'documents', 'edit');
+    const canDelete = canAccess(state, 'documents', 'delete');
     const rows = state.documents.map((d) => {
       const extUrl = d.source === 'external' ? safeUrl(d.externalUrl) : '';
       return `
@@ -64,8 +67,8 @@ export function renderDocuments(container) {
           <td class="cell-actions">
             ${extUrl ? `<a class="text-button" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">${icon('link', 13)} Ouvrir</a>` : ''}
             ${d.server === true && d.source !== 'external' ? `<button type="button" class="text-button" data-download-doc="${esc(d.id)}">${icon('download', 13)} Télécharger</button>` : ''}
-            <button type="button" class="text-button" data-link-doc="${esc(d.id)}">Rattacher</button>
-            <button type="button" class="icon-button" data-del-doc="${esc(d.id)}">${icon('trash', 14)}</button>
+            ${canEdit ? `<button type="button" class="text-button" data-link-doc="${esc(d.id)}">Rattacher</button>` : ''}
+            ${canDelete ? `<button type="button" class="icon-button" data-del-doc="${esc(d.id)}">${icon('trash', 14)}</button>` : ''}
           </td>
         </tr>
       `;
@@ -76,8 +79,8 @@ export function renderDocuments(container) {
         'BIBLIOTHÈQUE DOCUMENTAIRE',
         'Documents',
         'Un même fichier ou lien peut être rattaché à plusieurs chantiers, clients ou achats.',
-        `<button type="button" class="button button-secondary" id="addExternalDocBtn">${icon('link', 14)} Lien externe</button>
-         <label class="button button-primary">${icon('upload', 14)} Importer un fichier<input type="file" id="docFileInput" hidden multiple></label>`
+        `${canCreate ? `<button type="button" class="button button-secondary" id="addExternalDocBtn">${icon('link', 14)} Lien externe</button>
+         <label class="button button-primary">${icon('upload', 14)} Importer un fichier<input type="file" id="docFileInput" hidden multiple></label>` : ''}`
       )}
       <div class="module-toolbar">
         <label class="module-search">${icon('search', 15)}<input data-filter-input placeholder="Rechercher un document, type, chantier…"></label>

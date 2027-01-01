@@ -57,6 +57,7 @@ function normalizeInvoiceStatus(status) {
 export function mapSession(me) {
   if (!me) return null;
   const active = me.active_membership || {};
+  const subscription = me.subscription || {};
   return {
     userId: text(me.user?.id),
     name: text(me.user?.full_name, 'Compte'),
@@ -64,6 +65,24 @@ export function mapSession(me) {
     role: text(active.role, 'member'),
     companyId: text(active.company_id),
     authenticated: true,
+    subscription: {
+      status: text(subscription.status, 'unknown'),
+      registryStatus: text(subscription.registry_status, 'unavailable'),
+      plan: text(subscription.plan),
+      mode: text(subscription.mode),
+      lazActive: subscription.laz_active === true,
+      proActive: subscription.pro_active === true,
+      maxUsers: Number.isInteger(subscription.max_users) ? subscription.max_users : null,
+      currentPeriodEnd: text(subscription.current_period_end),
+      cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+      source: text(subscription.source),
+      entitlementSources: list(subscription.entitlement_sources).map((source) => ({
+        type: text(source.source_type),
+        plan: text(source.plan_code),
+        teamName: text(source.team_name),
+        role: text(source.role),
+      })),
+    },
     memberships: list(me.memberships).map((membership) => ({
       id: text(membership.id),
       companyId: text(membership.company_id),

@@ -6,7 +6,7 @@ Logiciel international de gestion opérationnelle pour les entreprises du BTP �
 - **Backend métier cible (`backend/`)** : **Python 3.11+ / FastAPI / SQLAlchemy 2.0 / PostgreSQL / Alembic / Pytest**, totalement autonome et exécutable depuis VS Code ou Docker Compose.
 - **Serveur de prévisualisation (`server.js`)** : serveur Node.js/Express servant uniquement les fichiers statiques de `frontend/` (il ne remplace pas FastAPI et ne contient aucune route métier concurrente).
 
-> **Note de transparence** : aucune donnée de démonstration n'est imposée dans les parcours de production, aucun faux SSO n'est simulé, aucun moteur fiscal/comptable réglementaire ni aucune dépendance IA n'est intégrée. Une passerelle en lecture seule (`/api/v1/integrations/pro/capabilities`) est prévue pour un éventuel raccordement ultérieur à BâtiSwift Pro.
+> **Note de transparence** : aucune donnée de démonstration n'est imposée dans les parcours de production, aucun faux SSO n'est simulé, aucun moteur fiscal/comptable réglementaire ni aucune dépendance IA n'est intégrée. Laz réutilise l'identité BâtiSwift et lit les droits Laz/Pro depuis le registre central Agent BTP ; il ne possède ni page tarifaire ni facturation indépendante. La passerelle Pro (`/api/v1/integrations/pro`) reste limitée aux comptes ayant un droit Pro actif.
 
 ---
 
@@ -66,6 +66,8 @@ Ouvrir `http://localhost:3000`. En l'absence d'API FastAPI joignable, l'interfac
 ### Connexion aux données FastAPI
 
 Après authentification, les modules hydratent les données depuis `/api/v1` et adaptent les réponses `snake_case` vers le store `camelCase`. Les créations, modifications et suppressions prises en charge utilisent les endpoints REST dédiés (`contacts`, `projects`, `quotes`, `invoices`, `payments`, `milestones`, `expenses`, `purchases`, `tasks`, `time-entries`, documents externes, commentaires et paramètres entreprise), puis réconcilient les identifiants retour du serveur.
+
+`GET /api/v1/auth/me` expose l'offre et les droits Laz/Pro résolus côté serveur auprès d'Agent BTP. Les offres `pro_independant` et `pro_equipe` incluent les droits Pro lorsqu'ils sont actifs ; `laz_solo` et `laz_equipe` n'incluent pas Pro. Les membres d'une offre Équipe active héritent des droits couverts par celle-ci ; les invités d'une offre Solo doivent disposer de leur propre abonnement pour écrire. Sans droit Laz actif, la consultation et les données restent accessibles selon le rôle, tandis que les écritures métier sont refusées côté API. Une indisponibilité du registre est affichée comme un état inconnu (et non comme une expiration) et les écritures sont temporairement refusées.
 
 Le endpoint `/sync/push` n'est plus utilisé par le store pour les créations. Les opérations hors ligne restent dans la file IndexedDB avec le bandeau `local-pending`, puis sont rejouées dans leur ordre via les endpoints REST dédiés. Les identifiants locaux sont réécrits vers les identifiants serveur dans les objets et les opérations dépendantes. Les mutations envoient un en-tête `Idempotency-Key` stable ; FastAPI réutilise la table existante `idempotency_keys` pour éviter les doublons lorsqu'une réponse réseau est perdue. Les conflits de version sont conservés pour résolution explicite. Hors ligne, les fichiers restent dans `remotePayload` et sont téléversés via `/documents/upload` lors de la reprise.
 
@@ -198,7 +200,7 @@ Pour connecter le frontend à votre backend FastAPI, lancez `npm run dev` à la 
 - **Serveur SMTP / fournisseur transactionnel** pour envoyer réellement les invitations collaborateurs (actuellement stockées en base sans envoi d'e-mail).
 - **Stockage objet S3/compatible** recommandé si l'API est déployée sur plusieurs réplicas (stockage disque local confiné par défaut).
 - **Logo officiel BâtiSwift** : `frontend/assets/batiswift-logo.svg`, copié à l’identique depuis le projet BâtiSwift classique.
-- **Contrat SSO BâtiSwift** si une authentification unifiée avec d'autres produits de l'écosystème est souhaitée ultérieurement.
+- **OIDC et Agent BTP** : configurer `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `AGENT_BTP_API_URL` et `ECOSYSTEM_API_KEY` dans l'environnement du backend. Le registre central doit accepter la résolution par `auth0_issuer`/`auth0_sub` pour les comptes liés ; vérifier cette compatibilité dans l'environnement Agent BTP déployé avant d'activer le SSO et les droits en production. Sans registre joignable, la consultation reste disponible, mais les mutations payantes sont refusées.
 
 ---
 

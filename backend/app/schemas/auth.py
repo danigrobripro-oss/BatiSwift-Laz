@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -46,9 +47,24 @@ class TokenResponse(BaseModel):
     memberships: list[MembershipSummary]
 
 
+class SubscriptionSummary(BaseModel):
+    status: Literal["active", "inactive", "unknown"]
+    registry_status: Literal["available", "unavailable"]
+    plan: str | None = None
+    mode: Literal["solo", "team"] | None = None
+    laz_active: bool
+    pro_active: bool
+    max_users: int | None = None
+    current_period_end: str | None = None
+    cancel_at_period_end: bool = False
+    source: str | None = None
+    entitlement_sources: list[dict[str, object]] = Field(default_factory=list)
+
+
 class MeResponse(BaseModel):
     user: UserSummary
     active_membership: MembershipSummary
     memberships: list[MembershipSummary]
     permissions: dict[str, list[str]]
+    subscription: SubscriptionSummary
     created_at: datetime | None = None

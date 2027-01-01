@@ -63,9 +63,9 @@ class Settings(BaseSettings):
     # URL publique de l'application frontend (cible des redirections du callback SSO).
     app_base_url: str = "http://localhost:3000"
 
-    # Registre central des abonnements (agent-btp) : limites de places Pro/Laz.
-    # Vide : le registre n'est pas interrogé et Laz fonctionne sans limite
-    # commerciale (comportement dégradé assumé).
+    # Registre central des abonnements (agent-btp) : droits Laz/Pro et limites
+    # d'équipe. S'il est indisponible, la consultation reste possible mais les
+    # mutations payantes et délégations Pro échouent explicitement en 503.
     agent_btp_api_url: str = ""
     ecosystem_api_key: str = ""
     # Clé serveur distincte pour le control-plane BâtiAdmin ↔ Laz (lecture seule).

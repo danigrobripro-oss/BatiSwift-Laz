@@ -59,8 +59,8 @@ export function renderPlanning(container) {
         <td>${esc(memberName(state, tk.assigneeId))}</td>
         <td>${statusBadge(tk.status)}</td>
         <td class="cell-actions">
-          ${tk.status !== 'Terminée' ? `<button type="button" class="text-button" data-done-task="${esc(tk.id)}">${icon('check', 13)} Terminer</button>` : ''}
-          <button type="button" class="icon-button" data-del-task="${esc(tk.id)}">${icon('trash', 14)}</button>
+          ${canAccess(state, 'planning', 'edit') && tk.status !== 'Terminée' ? `<button type="button" class="text-button" data-done-task="${esc(tk.id)}">${icon('check', 13)} Terminer</button>` : ''}
+          ${canAccess(state, 'planning', 'delete') ? `<button type="button" class="icon-button" data-del-task="${esc(tk.id)}">${icon('trash', 14)}</button>` : ''}
         </td>
       </tr>`
     );
@@ -95,8 +95,8 @@ export function renderPlanning(container) {
         'ORGANISATION TERRAIN',
         'Planning & Équipe',
         'Tâches, interventions, affectations et saisie des heures travaillées.',
-        `<button type="button" class="button button-secondary" id="logTimeBtn">${icon('clock', 14)} Saisir des heures</button>
-         <button type="button" class="button button-primary" id="newTaskBtn">${icon('plus', 15)} Ajouter une tâche</button>`
+        `${canAccess(state, 'planning', 'create') ? `<button type="button" class="button button-secondary" id="logTimeBtn">${icon('clock', 14)} Saisir des heures</button>
+         <button type="button" class="button button-primary" id="newTaskBtn">${icon('plus', 15)} Ajouter une tâche</button>` : ''}`
       )}
       <div class="module-toolbar">
         <div class="view-switch">

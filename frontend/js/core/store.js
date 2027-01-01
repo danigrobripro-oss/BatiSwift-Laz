@@ -99,11 +99,37 @@ export const DEFAULT_ROLE_PERMISSIONS = {
   },
 };
 
+const LAZ_PAID_MODULES = new Set([
+  'contacts',
+  'quotes',
+  'invoices',
+  'payments',
+  'projects',
+  'profitability',
+  'finance',
+  'purchases',
+  'planning',
+  'documents',
+  'collaboration',
+]);
+
 export function canAccess(state, moduleName, action = 'view') {
   const role = state?.session?.role || 'owner';
   const matrix = state?.rolePermissions?.[role] || DEFAULT_ROLE_PERMISSIONS[role] || {};
   const allowed = matrix[moduleName] || [];
-  return allowed.includes(action) || allowed.includes('admin');
+  const roleAllows = allowed.includes(action) || allowed.includes('admin');
+  const subscription = state?.session?.subscription;
+  if (
+    roleAllows &&
+    action !== 'view' &&
+    LAZ_PAID_MODULES.has(moduleName) &&
+    state?.session?.authenticated === true &&
+    subscription?.registryStatus === 'available' &&
+    subscription.lazActive !== true
+  ) {
+    return false;
+  }
+  return roleAllows;
 }
 
 export function visibleProjects(state) {
@@ -156,11 +182,6 @@ export function createEmptyState() {
         footerNote: 'Validité du devis : 30 jours. Conditions générales applicables.',
         paymentTerms: '30 % à la commande, solde à réception.',
         showLogoMonogram: true,
-      },
-      subscription: {
-        plan: 'Non configuré',
-        status: 'Non configuré',
-        note: 'Gestion d’abonnement raccordée à la facturation Laz lors du déploiement backend.',
       },
     },
     rolePermissions: structuredClone(DEFAULT_ROLE_PERMISSIONS),
@@ -226,11 +247,6 @@ export function createPreviewSampleState() {
         footerNote: 'Devis valable 30 jours. Acompte de 30 % à la commande. Aucun moteur fiscal intégré.',
         paymentTerms: 'Virement bancaire à 30 jours fin de mois.',
         showLogoMonogram: true,
-      },
-      subscription: {
-        plan: 'Laz Équipe (Aperçu)',
-        status: 'Mode prévisualisation',
-        note: 'Les abonnements BâtiSwift Laz sont gérés indépendamment de la marketplace BâtiSwift.',
       },
     },
     rolePermissions: structuredClone(DEFAULT_ROLE_PERMISSIONS),
