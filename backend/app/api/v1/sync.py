@@ -13,6 +13,7 @@ from app.models.finance import Expense, Purchase
 from app.models.planning import Task
 from app.models.project import Project
 from app.schemas.sync import SyncPullResponse, SyncPushRequest, SyncPushResponse
+from app.services.entitlements import ensure_laz_subscription
 from app.services.sync import process_sync_operation
 
 router = APIRouter(prefix="/sync", tags=["Synchronisation hors connexion"])
@@ -28,6 +29,9 @@ def sync_push(
     ctx: AuthContext = Depends(get_auth_context),
     db: Session = Depends(get_db),
 ) -> SyncPushResponse:
+    ensure_laz_subscription(
+        db, ctx.company.id, ctx.user, ctx.membership.role
+    )
     results = [process_sync_operation(db, ctx, op) for op in payload.operations]
     db.commit()
     return SyncPushResponse(results=results, server_time=datetime.now(timezone.utc))

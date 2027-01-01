@@ -22,6 +22,7 @@ from app.models.pro_integration import (
 )
 from app.models.tenant import Membership, User
 from app.services.audit import log_audit
+from app.services.entitlements import ensure_pro_subscription
 from app.services.rate_limit import (
     SERVER_AUTH_RATE_LIMIT,
     SERVER_AUTH_RATE_WINDOW_SECONDS,
@@ -178,6 +179,7 @@ def authorize_pro(
     Un jeton déjà délégué ne peut pas créer une nouvelle délégation.
     """
     _require_allowed_pro_client(get_settings(), payload.pro_client_id)
+    ensure_pro_subscription(db, ctx.company.id, ctx.user, ctx.membership.role)
     if ctx.is_pro_delegated:
         raise AppError(
             "FORBIDDEN",
@@ -290,6 +292,10 @@ def exchange_token(
     )
     if membership is None:
         raise AppError("NO_MEMBERSHIP", "L'utilisateur n'a plus accès à cette entreprise.", status_code=403)
+    user = db.get(User, auth_code.user_id)
+    if user is None or not user.is_active:
+        raise AppError("UNAUTHORIZED", "Utilisateur inactif.", status_code=401)
+    ensure_pro_subscription(db, auth_code.company_id, user, membership.role)
 
     # Marquer le code comme utilisé
     auth_code.used = True

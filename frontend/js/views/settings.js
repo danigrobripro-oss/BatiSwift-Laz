@@ -61,6 +61,26 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
       return;
     }
 
+    const subscription = getState().session?.subscription;
+    if (subscription?.registryStatus !== 'available') {
+      authorizeZone.innerHTML = panel(
+        'Autoriser BâtiSwift Pro',
+        'Droits centraux indisponibles',
+        '<p class="muted-copy">Laz ne peut pas vérifier les droits Pro auprès du registre central. Réessayez lorsque la connexion à Agent BTP sera rétablie.</p>'
+      );
+      statusZone.innerHTML = '';
+      return;
+    }
+    if (!subscription.proActive) {
+      authorizeZone.innerHTML = panel(
+        'Autoriser BâtiSwift Pro',
+        'Droit Pro requis',
+        '<p class="muted-copy">L’accès à BâtiSwift Pro nécessite un abonnement central actif incluant Pro. Les offres et paiements sont gérés par Agent BTP.</p>'
+      );
+      statusZone.innerHTML = '';
+      return;
+    }
+
     let config = {};
     let caps = null;
     let status = null;
@@ -360,14 +380,44 @@ export function renderSettings(container, { onLocaleChanged, onRoleChanged }) {
         )}
       `;
     } else if (tab === 'subscription') {
+      const subscription = state.session?.subscription;
+      const planLabels = {
+        laz_solo: 'Laz Solo',
+        laz_equipe: 'Laz Équipe',
+        pro_independant: 'Pro Solo',
+        pro_equipe: 'Pro Équipe',
+      };
+      const entitlementSources = (subscription?.entitlementSources || []).map((source) => {
+        const type = source.type === 'team' ? 'Équipe' : 'Personnel';
+        const plan = planLabels[source.plan] || source.plan;
+        const team = source.teamName ? ` (${source.teamName})` : '';
+        return `${type} : ${plan}${team}`;
+      }).join(' · ');
+      const registryAvailable = subscription?.registryStatus === 'available';
+      const statusLabel = !state.session?.authenticated
+        ? 'Connexion requise'
+        : !registryAvailable
+          ? 'Vérification indisponible'
+          : subscription.lazActive
+            ? 'Actif'
+            : 'Aucun abonnement Laz actif';
       body = panel(
-        'Abonnement BâtiSwift Laz',
-        'Géré exclusivement dans Laz (indépendant de la marketplace BâtiSwift).',
+        'Abonnement et droits',
+        'Les abonnements sont gérés centralement par Agent BTP ; Laz ne déclenche pas de facturation.',
         `<div class="detail-meta-grid">
-          <div><small>Offre</small><strong>${esc(state.company.subscription?.plan || 'Non configuré')}</strong></div>
-          <div><small>Statut</small><strong>${esc(state.company.subscription?.status || '—')}</strong></div>
+          <div><small>Offre active</small><strong>${esc(planLabels[subscription?.plan] || (registryAvailable ? 'Aucune offre active' : 'Indisponible'))}</strong></div>
+          <div><small>Accès Laz</small><strong>${esc(statusLabel)}</strong></div>
+          <div><small>Mode</small><strong>${esc(subscription?.mode === 'team' ? 'Équipe' : subscription?.mode === 'solo' ? 'Solo' : '—')}</strong></div>
+          <div><small>Sources de droits</small><strong>${esc(entitlementSources || '—')}</strong></div>
+          <div><small>Accès Pro</small><strong>${esc(registryAvailable
+            ? subscription?.proActive ? 'Actif' : 'Non inclus ou inactif'
+            : 'Vérification indisponible')}</strong></div>
+          <div><small>Fin de période</small><strong>${esc(subscription?.currentPeriodEnd || '—')}</strong></div>
+          <div><small>Résiliation en fin de période</small><strong>${esc(subscription?.cancelAtPeriodEnd ? 'Oui' : 'Non')}</strong></div>
         </div>
-        <p class="modal-copy">${esc(state.company.subscription?.note || '')}</p>`
+        <p class="modal-copy">${esc(registryAvailable
+          ? 'Les changements de droits sont relus depuis le registre central. En cas d’indisponibilité, les écritures payantes restent bloquées côté serveur.'
+          : 'Le statut est inconnu tant que le registre central ne répond pas ; cela ne signifie pas que l’abonnement est expiré.')}</p>`
       );
     } else if (tab === 'audit') {
       body = panel(

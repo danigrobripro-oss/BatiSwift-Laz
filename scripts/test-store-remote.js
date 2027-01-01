@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
 import { api, checkApiHealth, setAccessToken, setApiBaseUrl } from '../frontend/js/core/api.js';
-import { getState, getSyncQueue, resetWorkspace, saveContact, saveDocument } from '../frontend/js/core/store.js';
+import { canAccess, createEmptyState, getState, getSyncQueue, resetWorkspace, saveContact, saveDocument } from '../frontend/js/core/store.js';
 
 const testToken = `test-${Date.now()}`;
+
+const accessState = createEmptyState();
+accessState.session.authenticated = true;
+assert.equal(canAccess(accessState, 'contacts', 'view'), true);
+accessState.session.subscription = { registryStatus: 'available', lazActive: false };
+assert.equal(canAccess(accessState, 'contacts', 'view'), true);
+assert.equal(canAccess(accessState, 'contacts', 'create'), false);
+accessState.session.subscription = { registryStatus: 'unavailable', lazActive: false };
+assert.equal(canAccess(accessState, 'contacts', 'create'), true);
+accessState.session.subscription = { registryStatus: 'available', lazActive: true };
+assert.equal(canAccess(accessState, 'contacts', 'create'), true);
 
 const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), {
   status,

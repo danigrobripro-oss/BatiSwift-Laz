@@ -16,8 +16,22 @@ from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.models.project import Project, ProjectMember
 from app.models.tenant import Company, Membership, User
+from app.services.entitlements import ensure_laz_subscription, ensure_pro_subscription
 
 _bearer = HTTPBearer(auto_error=False)
+LAZ_PAID_MODULES = {
+    "contacts",
+    "quotes",
+    "invoices",
+    "payments",
+    "projects",
+    "profitability",
+    "finance",
+    "purchases",
+    "planning",
+    "documents",
+    "collaboration",
+}
 
 
 @dataclass
@@ -138,6 +152,10 @@ def get_auth_context(
     ctx = resolve_bearer_context(credentials.credentials, db)
     if ctx is None:
         raise AppError("INVALID_TOKEN", "Session expirée ou jeton invalide.", status_code=status.HTTP_401_UNAUTHORIZED)
+    if ctx.is_pro_delegated:
+        ensure_pro_subscription(
+            db, ctx.company.id, ctx.user, ctx.membership.role
+        )
     return ctx
 
 
@@ -216,12 +234,19 @@ def has_context_permission(ctx: AuthContext, module: str, action: str = "view") 
 
 
 def require_permission(module: str, action: str = "view") -> Callable[[AuthContext], AuthContext]:
-    def _dep(ctx: AuthContext = Depends(get_auth_context)) -> AuthContext:
+    def _dep(
+        ctx: AuthContext = Depends(get_auth_context),
+        db: Session = Depends(get_db),
+    ) -> AuthContext:
         if not _has_role_permission(ctx, module, action):
             raise AppError(
                 "FORBIDDEN",
                 f"Permission insuffisante ({module}:{action}).",
                 status_code=status.HTTP_403_FORBIDDEN,
+            )
+        if action != "view" and module in LAZ_PAID_MODULES:
+            ensure_laz_subscription(
+                db, ctx.company.id, ctx.user, ctx.membership.role
             )
         if not _has_pro_scope_permission(ctx, module, action):
             raise AppError(

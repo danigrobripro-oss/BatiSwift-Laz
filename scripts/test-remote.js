@@ -89,10 +89,45 @@ const session = mapSession({
   user: { id: 'user_1', full_name: 'Utilisateur Test', email: 'user@example.com' },
   active_membership: { company_id: 'cmp_1', role: 'owner' },
   memberships: [],
+  subscription: {
+    status: 'active',
+    registry_status: 'available',
+    plan: 'pro_equipe',
+    mode: 'team',
+    laz_active: true,
+    pro_active: true,
+    max_users: 10,
+    current_period_end: '2026-12-31T23:59:59Z',
+    cancel_at_period_end: false,
+    entitlement_sources: [{
+      source_type: 'team',
+      plan_code: 'pro_equipe',
+      team_name: 'Entreprise Test',
+      role: 'member',
+    }],
+  },
 });
 assert.equal(session.userId, 'user_1');
 assert.equal(session.companyId, 'cmp_1');
 assert.equal(session.authenticated, true);
+assert.deepEqual(session.subscription, {
+  status: 'active',
+  registryStatus: 'available',
+  plan: 'pro_equipe',
+  mode: 'team',
+  lazActive: true,
+  proActive: true,
+  maxUsers: 10,
+  currentPeriodEnd: '2026-12-31T23:59:59Z',
+  cancelAtPeriodEnd: false,
+  source: '',
+  entitlementSources: [{
+    type: 'team',
+    plan: 'pro_equipe',
+    teamName: 'Entreprise Test',
+    role: 'member',
+  }],
+});
 
 const company = mapCompany({
   id: 'cmp_1',

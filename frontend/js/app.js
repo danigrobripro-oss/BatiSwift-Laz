@@ -18,6 +18,7 @@ import {
   resetInMemoryState,
   switchSession,
   ROLE_LABELS,
+  canAccess,
 } from './core/store.js';
 import { initPWA, triggerInstall } from './core/pwa.js';
 import { openModal, closeModal, showToast, contactName, projectName } from './core/ui.js';
@@ -87,6 +88,12 @@ function updateChrome() {
   const modeBanner = $('#apiModeBanner');
   if (modeBanner) {
     const remoteErrorCount = Object.keys(state.meta?.remoteErrors || {}).length;
+    const subscription = state.session?.subscription;
+    const entitlementNote = state.session?.authenticated && subscription?.registryStatus === 'unavailable'
+      ? ' · Vérification des droits indisponible : les écritures payantes sont temporairement bloquées'
+      : state.session?.authenticated && subscription?.registryStatus === 'available' && !subscription.lazActive
+        ? ' · Accès Laz en consultation seule (aucun abonnement Laz actif)'
+        : '';
     const pendingNote = state.meta?.dataSource === 'local-pending'
       ? ' · Modifications locales en attente de synchronisation'
       : '';
@@ -95,7 +102,7 @@ function updateChrome() {
       const remoteNote = remoteErrorCount > 0
         ? ` · ${remoteErrorCount} module(s) en erreur ou utilisant le cache local`
         : '';
-      modeBanner.innerHTML = `${icon(remoteErrorCount > 0 ? 'alert' : 'check', 13)} <span>${esc(t('preview_banner_api_on'))} (${esc(apiStatus.baseUrl)})${esc(remoteNote)}${esc(pendingNote)}</span>`;
+      modeBanner.innerHTML = `${icon(remoteErrorCount > 0 || Boolean(entitlementNote) ? 'alert' : 'check', 13)} <span>${esc(t('preview_banner_api_on'))} (${esc(apiStatus.baseUrl)})${esc(remoteNote)}${esc(entitlementNote)}${esc(pendingNote)}</span>`;
     } else {
       modeBanner.className = 'mode-banner mode-local';
       const demoNote = state.meta?.isDemoData ? ' · Données fictives de démonstration, non enregistrées dans PostgreSQL' : '';
@@ -219,20 +226,21 @@ function closeMobileMenu() {
 }
 
 function openQuickModal() {
+  const state = getState();
   openModal({
     eyebrow: 'ACTION RAPIDE',
     title: 'Que souhaitez-vous faire ?',
     size: 'md',
     bodyHtml: `
       <div class="quick-action-grid">
-        <button type="button" data-quick="project"><span>${icon('projects', 15)}</span><strong>Créer un chantier</strong></button>
-        <button type="button" data-quick="quote"><span>${icon('commercial', 15)}</span><strong>Créer un devis</strong></button>
-        <button type="button" data-quick="invoice"><span>${icon('file', 15)}</span><strong>Créer une facture</strong></button>
-        <button type="button" data-quick="expense"><span>${icon('finance', 15)}</span><strong>Enregistrer une dépense</strong></button>
-        <button type="button" data-quick="purchase"><span>${icon('purchases', 15)}</span><strong>Enregistrer un achat</strong></button>
-        <button type="button" data-quick="task"><span>${icon('planning', 15)}</span><strong>Ajouter une tâche</strong></button>
-        <button type="button" data-quick="contact"><span>${icon('contacts', 15)}</span><strong>Ajouter un contact</strong></button>
-        <button type="button" data-quick="document"><span>${icon('documents', 15)}</span><strong>Ajouter un document</strong></button>
+        ${canAccess(state, 'projects', 'create') ? `<button type="button" data-quick="project"><span>${icon('projects', 15)}</span><strong>Créer un chantier</strong></button>` : ''}
+        ${canAccess(state, 'quotes', 'create') ? `<button type="button" data-quick="quote"><span>${icon('commercial', 15)}</span><strong>Créer un devis</strong></button>` : ''}
+        ${canAccess(state, 'invoices', 'create') ? `<button type="button" data-quick="invoice"><span>${icon('file', 15)}</span><strong>Créer une facture</strong></button>` : ''}
+        ${canAccess(state, 'finance', 'create') ? `<button type="button" data-quick="expense"><span>${icon('finance', 15)}</span><strong>Enregistrer une dépense</strong></button>` : ''}
+        ${canAccess(state, 'purchases', 'create') ? `<button type="button" data-quick="purchase"><span>${icon('purchases', 15)}</span><strong>Enregistrer un achat</strong></button>` : ''}
+        ${canAccess(state, 'planning', 'create') ? `<button type="button" data-quick="task"><span>${icon('planning', 15)}</span><strong>Ajouter une tâche</strong></button>` : ''}
+        ${canAccess(state, 'contacts', 'create') ? `<button type="button" data-quick="contact"><span>${icon('contacts', 15)}</span><strong>Ajouter un contact</strong></button>` : ''}
+        ${canAccess(state, 'documents', 'create') ? `<button type="button" data-quick="document"><span>${icon('documents', 15)}</span><strong>Ajouter un document</strong></button>` : ''}
       </div>
     `,
     onMount: (modal) => {

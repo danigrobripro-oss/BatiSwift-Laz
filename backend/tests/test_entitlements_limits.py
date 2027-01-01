@@ -4,8 +4,8 @@ Couvre :
 - le client entitlements (httpx mocké via MockTransport, cache court) en mode
   non strict (consultations, dégradation fail-open) et mode strict (opérations
   sensibles, fail-closed : RegistryUnavailable) ;
-- la résolution de la limite par plan (pro_independant → 1, pro_equipe → 10,
-  laz_equipe → max_users) ;
+- la résolution de capacité (offres Solo sans plafond collectif, offres Équipe
+  selon max_users renvoyé par le registre) ;
 - le comptage des places occupées/réservées (propriétaire + membres actifs +
   invitations en attente non expirées, sans double comptage invitation/membre) ;
 - la politique fail-closed sur les vrais chemins existants :
@@ -27,6 +27,8 @@ conversion est branchée sur PATCH /companies/members/{id} is_active=true.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -35,14 +37,17 @@ import pytest
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.core.errors import AppError
+from app.core.security import create_access_token
+from app.models.pro_integration import ProDelegatedToken
 from app.models.tenant import Invitation, Membership, User
 from app.services import entitlements
 from app.services.entitlements import (
     count_occupied_seats,
     get_company_rights,
+    get_subscription_access,
     resolve_member_limit,
 )
-
 
 # ---------------------------------------------------------------------------
 # Fixtures & helpers
@@ -181,6 +186,20 @@ def test_rights_request_contract(registry):
     assert request.headers["X-Ecosystem-Key"] == "test-ecosystem-key"
 
 
+def test_rights_request_uses_verified_owner_identity(registry):
+    set_plans(registry, {})
+    rights = get_company_rights(
+        "cmp_2",
+        identity=("https://identity.example/", "auth0|owner-123"),
+    )
+    assert rights is None
+
+    request = registry["calls"][0]
+    assert request.url.params["auth0_issuer"] == "https://identity.example/"
+    assert request.url.params["auth0_sub"] == "auth0|owner-123"
+    assert "laz_company_id" not in request.url.params
+
+
 def test_rights_404_unknown_company(registry):
     set_plans(registry, {})
     assert get_company_rights("cmp_inconnu") is None
@@ -219,6 +238,24 @@ def test_rights_cache_avoids_repeat_calls(registry):
     assert get_company_rights("cmp_1") is not None
     assert len(registry["calls"]) == 2
 
+def test_rights_cache_separates_company_and_owner_identity(registry):
+    registry["handler"] = lambda request: httpx.Response(
+        200,
+        json={
+            "plan": "pro_equipe" if "auth0_sub" in request.url.params else "laz_solo",
+            "max_users": 10 if "auth0_sub" in request.url.params else 1,
+        },
+    )
+
+    company_rights = get_company_rights("cmp_linked")
+    owner_rights = get_company_rights(
+        "cmp_linked", identity=("https://identity.example/", "auth0|owner")
+    )
+
+    assert company_rights["plan"] == "laz_solo"
+    assert owner_rights["plan"] == "pro_equipe"
+    assert len(registry["calls"]) == 2
+
 
 # ---------------------------------------------------------------------------
 # Résolution de la limite par plan (unitaire)
@@ -228,8 +265,9 @@ def test_rights_cache_avoids_repeat_calls(registry):
 @pytest.mark.parametrize(
     "rights, expected",
     [
-        ({"plan": "pro_independant"}, 1),
-        ({"plan": "pro_equipe"}, 10),
+        ({"plan": "laz_solo", "max_users": 1}, None),
+        ({"plan": "pro_independant"}, None),
+        ({"plan": "pro_equipe"}, None),
         ({"plan": "laz_equipe", "max_users": 7}, 7),
         ({"plan": "laz_equipe"}, None),  # max_users absent
         ({"plan": "laz_equipe", "max_users": 0}, None),
@@ -278,45 +316,46 @@ def test_count_occupied_seats(db_session):
 # ---------------------------------------------------------------------------
 
 
-def test_pro_independant_invitation_refused(client, registry):
+def test_solo_invites_do_not_have_a_collective_seat_limit(client, registry):
     set_plans(registry, {})  # rempli ci-dessous après enregistrement
     auth = register_owner(client, "owner-indigo@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "pro_independant", "pro_active": True, "max_users": 1}})
+    set_plans(registry, {cid: {"plan": "pro_independant", "laz_active": True, "pro_active": True}})
     headers = auth_headers(auth)
 
-    # Le propriétaire occupe l'unique place : aucune invitation possible.
-    resp = invite(client, headers, "second@example.com")
-    assert resp.status_code == 403, resp.text
-    assert resp.json()["error"]["code"] == "MEMBER_LIMIT_REACHED"
+    # Solo n'a pas de plafond collectif ; l'invité devra avoir son propre droit.
+    first = invite(client, headers, "second@example.com")
+    second = invite(client, headers, "third@example.com")
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
 
     # Les fonctions classiques restent utilisables (pas de blocage global).
     assert client.get("/api/v1/companies/members", headers=headers).status_code == 200
 
 
-def test_pro_independant_member_activation_refused(client, db_session, registry):
+def test_solo_member_activation_does_not_consume_a_collective_seat(client, db_session, registry):
     auth = register_owner(client, "owner-indigo2@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "pro_independant"}})
+    set_plans(registry, {cid: {"plan": "pro_independant", "laz_active": True, "pro_active": True}})
     headers = auth_headers(auth)
 
     membership = add_member(db_session, cid, "inactif@example.com", is_active=False)
     db_session.commit()
 
-    # Réactiver un membre consommerait une 2e place : refusé.
+    # Solo n'a pas de quota d'équipe ; les droits personnels déterminent
+    # séparément les permissions métier de ce membre.
     resp = client.patch(
         f"/api/v1/companies/members/{membership.id}",
         headers=headers,
         json={"is_active": True},
     )
-    assert resp.status_code == 403, resp.text
-    assert resp.json()["error"]["code"] == "MEMBER_LIMIT_REACHED"
+    assert resp.status_code == 200, resp.text
 
 
 def test_pro_equipe_limit_ten_total(client, db_session, registry):
     auth = register_owner(client, "owner-equipe@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "pro_equipe", "pro_active": True}})
+    set_plans(registry, {cid: {"plan": "pro_equipe", "laz_active": True, "pro_active": True, "max_users": 10}})
     headers = auth_headers(auth)
 
     # 1 propriétaire + 8 membres actifs = 9 places occupées.
@@ -337,7 +376,7 @@ def test_pro_equipe_limit_ten_total(client, db_session, registry):
 def test_pro_equipe_expired_and_revoked_invitations_free_seats(client, db_session, registry):
     auth = register_owner(client, "owner-equipe2@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "pro_equipe"}})
+    set_plans(registry, {cid: {"plan": "pro_equipe", "laz_active": True, "max_users": 10}})
     headers = auth_headers(auth)
 
     # 1 propriétaire + 8 actifs = 9 places ; une invitation expirée et une révoquée
@@ -360,7 +399,7 @@ def test_pro_equipe_expired_and_revoked_invitations_free_seats(client, db_sessio
 def test_pro_equipe_member_activation_and_deactivation(client, db_session, registry):
     auth = register_owner(client, "owner-equipe3@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "pro_equipe"}})
+    set_plans(registry, {cid: {"plan": "pro_equipe", "laz_active": True, "max_users": 10}})
     headers = auth_headers(auth)
 
     # 1 propriétaire + 8 actifs + 1 invitation en attente = 10 places (limite).
@@ -413,11 +452,43 @@ def test_laz_equipe_uses_registry_max_users(client, db_session, registry):
     # Avec une place libre (2/3), l'invitation passe.
     other = register_owner(client, "owner-laz2@example.com")
     cid2 = company_id_of(other)
-    set_plans(registry, {cid: {"plan": "laz_equipe", "max_users": 3}, cid2: {"plan": "laz_equipe", "max_users": 3}})
+    set_plans(registry, {
+        cid: {"plan": "laz_equipe", "laz_active": True, "max_users": 3},
+        cid2: {"plan": "laz_equipe", "laz_active": True, "max_users": 3},
+    })
     add_member(db_session, cid2, "a2@example.com")
     db_session.commit()
     resp = invite(client, auth_headers(other), "c2@example.com")
     assert resp.status_code == 201, resp.text
+
+
+def test_sso_linked_company_owner_resolves_central_entitlement(
+    client, db_session, registry, monkeypatch
+):
+    monkeypatch.setenv("OIDC_ISSUER", "https://identity.example/")
+    get_settings.cache_clear()
+    auth = register_owner(client, "owner-linked@example.com")
+    owner = db_session.scalar(select(User).where(User.email == "owner-linked@example.com"))
+    owner.ecosystem_subject = "auth0|owner-linked"
+    db_session.commit()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["auth0_issuer"] == "https://identity.example/"
+        assert request.url.params["auth0_sub"] == "auth0|owner-linked"
+        return httpx.Response(
+            200,
+            json={
+                "plan": "laz_solo",
+                "laz_active": True,
+                "max_users": 1,
+            },
+        )
+
+    registry["handler"] = handler
+    response = invite(client, auth_headers(auth), "extra-member@example.com")
+
+    assert response.status_code == 201
+    assert len(registry["calls"]) == 1
 
 
 @pytest.mark.parametrize("mode", ["unknown_company_404", "valid_response_no_plan"])
@@ -503,6 +574,17 @@ def test_sensitive_operations_refused_503_when_registry_unavailable(client, db_s
     assert client.get("/api/v1/companies/members", headers=headers).status_code == 200
     assert client.get("/api/v1/companies/invitations", headers=headers).status_code == 200
     assert client.get("/api/v1/companies/current", headers=headers).status_code == 200
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    assert me.json()["subscription"]["status"] == "unknown"
+    assert me.json()["subscription"]["registry_status"] == "unavailable"
+    mutation = client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={"name": "Must remain blocked", "contact_type": "client"},
+    )
+    assert mutation.status_code == 503, mutation.text
+    assert mutation.json()["error"]["code"] == "REGISTRY_UNAVAILABLE"
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +641,7 @@ def test_count_occupied_seats_no_double_count_invitation_and_active_member(clien
     """Invitation pending + membre actif avec le MÊME e-mail = UNE SEULE place."""
     auth = register_owner(client, "owner-dbl@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "laz_equipe", "max_users": 5}})
+    set_plans(registry, {cid: {"plan": "laz_equipe", "laz_active": True, "max_users": 5}})
 
     add_invitation(db_session, cid, "dbl@example.com")
     add_member(db_session, cid, "dbl@example.com", is_active=True)
@@ -575,7 +657,7 @@ def test_invitation_activation_cycle_no_double_counting(client, db_session, regi
     → limite respectée (nouvelle invitation refusée, jamais de double comptage)."""
     auth = register_owner(client, "owner-cycle@example.com")
     cid = company_id_of(auth)
-    set_plans(registry, {cid: {"plan": "laz_equipe", "max_users": 2}})
+    set_plans(registry, {cid: {"plan": "laz_equipe", "laz_active": True, "max_users": 2}})
     headers = auth_headers(auth)
 
     # 1) Invitation pending : réserve 1 place (2/2 avec le propriétaire).
@@ -606,3 +688,246 @@ def test_invitation_activation_cycle_no_double_counting(client, db_session, regi
     resp = invite(client, headers, "autre@example.com")
     assert resp.status_code == 403, resp.text
     assert resp.json()["error"]["code"] == "MEMBER_LIMIT_REACHED"
+
+
+@pytest.mark.parametrize(
+    ("plan", "mode", "pro_active"),
+    [
+        ("pro_independant", "solo", True),
+        ("pro_equipe", "team", True),
+        ("laz_solo", "solo", False),
+        ("laz_equipe", "team", False),
+    ],
+)
+def test_auth_me_resolves_all_four_central_plans(client, registry, plan, mode, pro_active):
+    auth = register_owner(client, f"plan-{plan}@example.com")
+    cid = company_id_of(auth)
+    set_plans(
+        registry,
+        {
+            cid: {
+                "plan": plan,
+                "laz_active": True,
+                "pro_active": pro_active,
+                "max_users": 10 if mode == "team" else None,
+            }
+        },
+    )
+
+    response = client.get("/api/v1/auth/me", headers=auth_headers(auth))
+    assert response.status_code == 200, response.text
+    subscription = response.json()["subscription"]
+    assert subscription["status"] == "active"
+    assert subscription["registry_status"] == "available"
+    assert subscription["plan"] == plan
+    assert subscription["mode"] == mode
+    assert subscription["laz_active"] is True
+    assert subscription["pro_active"] is pro_active
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_inactive_or_expired_subscription_is_read_only(client, registry, expired):
+    auth = register_owner(client, f"inactive-{expired}@example.com")
+    cid = company_id_of(auth)
+    if expired:
+        set_plans(
+            registry,
+            {cid: {"plan": "laz_solo", "laz_active": False, "pro_active": False, "status": "expired"}},
+        )
+    else:
+        set_plans(registry, {})
+
+    headers = auth_headers(auth)
+    me = client.get("/api/v1/auth/me", headers=headers)
+    assert me.status_code == 200, me.text
+    assert me.json()["subscription"]["laz_active"] is False
+    assert me.json()["subscription"]["registry_status"] == "available"
+    assert client.get("/api/v1/contacts", headers=headers).status_code == 200
+
+    mutation = client.post(
+        "/api/v1/contacts",
+        headers=headers,
+        json={"name": "Must remain read-only", "contact_type": "client"},
+    )
+    assert mutation.status_code == 403, mutation.text
+    assert mutation.json()["error"]["code"] == "SUBSCRIPTION_REQUIRED"
+
+    sync = client.post(
+        "/api/v1/sync/push",
+        headers=headers,
+        json={
+            "operations": [
+                {
+                    "client_op_id": f"inactive-{expired}",
+                    "entity_type": "contact",
+                    "entity_id": "local-contact",
+                    "action": "create",
+                    "payload": {"name": "Must remain read-only"},
+                }
+            ]
+        },
+    )
+    assert sync.status_code == 403, sync.text
+    assert sync.json()["error"]["code"] == "SUBSCRIPTION_REQUIRED"
+
+
+def test_laz_only_subscription_cannot_authorize_pro(client, db_session, registry):
+    auth = register_owner(client, "laz-only-pro-denied@example.com")
+    cid = company_id_of(auth)
+    set_plans(registry, {cid: {"plan": "laz_solo", "laz_active": True, "pro_active": False}})
+
+    response = client.post(
+        "/api/v1/integrations/pro/authorize",
+        headers=auth_headers(auth),
+        json={"pro_client_id": "batiswift-pro", "scopes": ["dashboard:read"]},
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "PRO_SUBSCRIPTION_REQUIRED"
+
+    raw_token = "delegated-under-laz-only-plan"
+    db_session.add(
+        ProDelegatedToken(
+            company_id=cid,
+            user_id=auth["user"]["id"],
+            pro_client_id="batiswift-pro",
+            token_hash=hashlib.sha256(raw_token.encode("utf-8")).hexdigest(),
+            scopes=json.dumps(["contacts:read"]),
+            revoked=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+    )
+    db_session.commit()
+    delegated_read = client.get(
+        "/api/v1/contacts",
+        headers={"Authorization": f"Bearer {raw_token}"},
+    )
+    assert delegated_read.status_code == 403, delegated_read.text
+    assert delegated_read.json()["error"]["code"] == "PRO_SUBSCRIPTION_REQUIRED"
+
+
+def test_subscription_change_is_reflected_after_entitlement_cache_ttl(
+    client, registry, monkeypatch
+):
+    monkeypatch.delenv("OIDC_ISSUER", raising=False)
+    get_settings.cache_clear()
+    auth = register_owner(client, "subscription-transition@example.com")
+    rights = {"plan": "pro_independant", "laz_active": True, "pro_active": True}
+    registry["handler"] = lambda request: httpx.Response(200, json=rights)
+    clock = [1000.0]
+    monkeypatch.setattr(entitlements.time, "monotonic", lambda: clock[0])
+    headers = auth_headers(auth)
+
+    active = client.get("/api/v1/auth/me", headers=headers)
+    assert active.json()["subscription"]["laz_active"] is True
+    rights["laz_active"] = False
+    rights["pro_active"] = False
+
+    within_cache = client.get("/api/v1/auth/me", headers=headers)
+    assert within_cache.json()["subscription"]["laz_active"] is True
+    clock[0] += entitlements.CACHE_TTL_SECONDS + 1
+    after_cache = client.get("/api/v1/auth/me", headers=headers)
+    assert after_cache.json()["subscription"]["laz_active"] is False
+    assert after_cache.json()["subscription"]["pro_active"] is False
+
+@pytest.mark.parametrize(
+    ("personal_rights", "expected_active"),
+    [
+        (None, False),
+        ({"plan": "laz_solo", "laz_active": True}, True),
+    ],
+)
+def test_solo_invited_member_needs_personal_subscription(
+    client, db_session, registry, monkeypatch, personal_rights, expected_active
+):
+    monkeypatch.setenv("OIDC_ISSUER", "https://identity.example/")
+    get_settings.cache_clear()
+    auth = register_owner(client, f"solo-owner-{expected_active}@example.com")
+    cid = company_id_of(auth)
+    membership = add_member(
+        db_session, cid, f"solo-guest-{expected_active}@example.com", role="manager"
+    )
+    guest = db_session.get(User, membership.user_id)
+    guest.ecosystem_subject = f"auth0|solo-guest-{expected_active}"
+    db_session.commit()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "auth0_sub" in request.url.params:
+            if personal_rights is None:
+                return httpx.Response(404, json={"error": "no personal subscription"})
+            return httpx.Response(200, json=personal_rights)
+        return httpx.Response(
+            200,
+            json={"plan": "laz_solo", "laz_active": True, "pro_active": False},
+        )
+
+    registry["handler"] = handler
+    access = get_subscription_access(db_session, cid, guest, membership.role)
+    assert access["laz_active"] is expected_active
+    assert access["source"] == "user"
+    token = create_access_token(guest.id, cid, membership.role)
+    mutation = client.post(
+        "/api/v1/contacts",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"name": "Solo guest access", "contact_type": "client"},
+    )
+    if not expected_active:
+        with pytest.raises(AppError) as exc_info:
+            entitlements.ensure_laz_subscription(db_session, cid, guest, membership.role)
+        assert exc_info.value.detail["code"] == "SUBSCRIPTION_REQUIRED"
+        assert mutation.status_code == 403
+        assert mutation.json()["error"]["code"] == "SUBSCRIPTION_REQUIRED"
+    else:
+        assert mutation.status_code == 201, mutation.text
+
+
+def test_team_member_inherits_active_team_entitlement(client, db_session, registry):
+    auth = register_owner(client, "team-owner-inherited@example.com")
+    cid = company_id_of(auth)
+    membership = add_member(db_session, cid, "team-member-inherited@example.com", role="manager")
+    member = db_session.get(User, membership.user_id)
+    set_plans(registry, {
+        cid: {
+            "plan": "laz_equipe",
+            "laz_active": True,
+            "max_users": 6,
+            "sources": [{
+                "source_type": "team",
+                "plan_code": "laz_equipe",
+                "grants_pro": False,
+                "grants_laz": True,
+                "team_name": "Entreprise de test",
+            }],
+        },
+    })
+
+    access = get_subscription_access(db_session, cid, member, membership.role)
+    assert access["laz_active"] is True
+    assert access["pro_active"] is False
+    assert access["mode"] == "team"
+    assert access["max_users"] == 6
+    assert access["source"] == "team"
+    assert access["entitlement_sources"][0]["source_type"] == "team"
+    token = create_access_token(member.id, cid, membership.role)
+    me = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["subscription"]["entitlement_sources"][0]["plan_code"] == "laz_equipe"
+    mutation = client.post(
+        "/api/v1/contacts",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"name": "Team member access", "contact_type": "client"},
+    )
+    assert mutation.status_code == 201, mutation.text
+
+
+def test_removed_team_member_cannot_use_an_old_access_token(client, db_session):
+    auth = register_owner(client, "team-owner-removed@example.com")
+    cid = company_id_of(auth)
+    membership = add_member(db_session, cid, "team-member-removed@example.com", is_active=False)
+    member = db_session.get(User, membership.user_id)
+    token = create_access_token(member.id, cid, membership.role)
+
+    response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401, response.text

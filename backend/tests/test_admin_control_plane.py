@@ -5,6 +5,7 @@ from sqlalchemy import select
 from app.api.v1 import admin_integration
 from app.models.collaboration import AuditLog
 from app.models.tenant import Company, Membership, User
+from app.services import entitlements
 
 
 def _register(client):
@@ -52,8 +53,8 @@ def test_control_plane_exposes_only_metadata(client, db_session, monkeypatch):
     _settings(monkeypatch)
     monkeypatch.setattr(
         admin_integration,
-        "get_company_rights",
-        lambda company_id, strict=False: {
+        "get_company_entitlements",
+        lambda db, company_id, strict=False: {
             "pro_active": True,
             "plan": "pro_equipe",
             "max_users": 10,
@@ -259,6 +260,36 @@ def test_control_plane_patch_deactivation_and_last_owner_guard(client, db_sessio
     )
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "LAST_OWNER_REQUIRED"
+
+
+def test_control_plane_activation_respects_central_team_limit(
+    client, db_session, monkeypatch
+):
+    auth = _register(client)
+    _settings(monkeypatch)
+    company_id = auth["active_membership"]["company_id"]
+    inactive = _add_membership(
+        db_session, company_id, is_active=False, email="over-limit@example.com"
+    )
+    monkeypatch.setattr(
+        entitlements,
+        "get_company_entitlements",
+        lambda db, requested_company_id, strict=False: {
+            "plan": "laz_equipe",
+            "laz_active": True,
+            "max_users": 1,
+        },
+    )
+
+    response = client.patch(
+        _patch_url(company_id, inactive.id),
+        json={"is_active": True},
+        headers=_admin_headers(),
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "MEMBER_LIMIT_REACHED"
+    db_session.refresh(inactive)
+    assert inactive.is_active is False
 
 
 def test_control_plane_patch_writes_audit_log(client, db_session, monkeypatch):
